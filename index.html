@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>الصيدلية الداخلية</title>
+
+  <!-- PWA & iOS Safari Fullscreen Support -->
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0F172A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="الصيدلية الداخلية" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png" />
+
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+</head>
+<body>
+
+  <!-- ===== LOGIN SCREEN ===== -->
+  <section id="loginScreen" class="login-wrap">
+    <div class="login-card">
+      <div class="login-logo">🏥</div>
+      <h1 class="login-title">الصيدلية الداخلية</h1>
+      <p class="login-sub">نظام متابعة الصلاحيات ومسح الباركود</p>
+
+      <div style="margin-bottom: 16px;">
+        <label class="field-label" for="emailInput">البريد الإلكتروني للموظف</label>
+        <input id="emailInput" type="email" class="input input-ltr" placeholder="name@example.com" autocomplete="email" />
+      </div>
+
+      <button type="button" id="btnLogin" class="btn btn-primary">تسجيل الدخول</button>
+      <div id="loginError" class="error-box hidden"></div>
+    </div>
+  </section>
+
+  <!-- ===== MAIN APP SCREEN ===== -->
+  <section id="appScreen" class="hidden">
+    <header class="app-header">
+      <div class="header-top">
+        <div>
+          <h1 class="brand-title">🏥 الصيدلية الداخلية</h1>
+          <div class="brand-sub" id="userSubtitle">مرحباً</div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="icon-btn" id="btnRefresh" title="تحديث">↻</button>
+          <button type="button" class="icon-btn" id="btnSettings" title="الإعدادات">⚙️</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Sticky Scanned Expiry Banner -->
+    <div id="scannedBanner" class="scanned-banner hidden">
+      <div>
+        <div>📅 تاريخ انتهاء ممسوح جاهز للإضافة:</div>
+        <strong id="scannedBannerDate"></strong>
+      </div>
+      <button type="button" class="scanned-clear" id="btnClearScanned" title="إخفاء">✕</button>
+    </div>
+
+    <main class="container">
+      <div class="search-bar">
+        <span class="search-icon">🔍</span>
+        <input id="searchInput" type="text" placeholder="ابحث باسم الدواء..." autocomplete="off" />
+        <button type="button" id="btnClearSearch" class="search-clear hidden">✕</button>
+      </div>
+
+      <div class="scan-row">
+        <button type="button" class="scan-btn" id="btnMainScan">📷 مسح باركود</button>
+        <button type="button" class="gallery-btn" id="btnMainGallery">🖼️ صورة من الاستديو</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card active" data-filter="all">
+          <div class="kpi-num c-blue" id="kpiTotal">0</div>
+          <div class="kpi-lbl">الإجمالي</div>
+        </div>
+        <div class="kpi-card" data-filter="available">
+          <div class="kpi-num c-green" id="kpiAvail">0</div>
+          <div class="kpi-lbl">متوفر</div>
+        </div>
+        <div class="kpi-card" data-filter="unavailable">
+          <div class="kpi-num c-gray" id="kpiUnavail">0</div>
+          <div class="kpi-lbl">غير متوفر</div>
+        </div>
+        <div class="kpi-card" data-filter="critical">
+          <div class="kpi-num c-red" id="kpiCritical">0</div>
+          <div class="kpi-lbl">≤30 يوم</div>
+        </div>
+        <div class="kpi-card" data-filter="warning">
+          <div class="kpi-num c-amber" id="kpiWarn">0</div>
+          <div class="kpi-lbl">≤90 يوم</div>
+        </div>
+      </div>
+
+      <div class="chips-row" id="deptChips"></div>
+
+      <div id="medList" class="med-list">
+        <div class="loading-empty">جاري تحميل بيانات الصيدلية الداخلية...</div>
+      </div>
+    </main>
+
+    <button type="button" class="fab" id="btnOpenAddMed" title="إضافة دواء جديد">＋</button>
+  </section>
+
+  <!-- ===== MEDICATION DETAILS MODAL ===== -->
+  <div id="medModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div>
+          <h2 class="modal-title" id="medModalName" style="direction:ltr;text-align:right;"></h2>
+          <div id="medModalDept" style="font-size:12px;color:#475569;margin-top:3px;"></div>
+        </div>
+        <button type="button" class="modal-close" id="btnCloseMedModal">✕</button>
+      </div>
+
+      <button type="button" id="btnQuickAttachScanned" class="quick-attach-btn hidden"></button>
+      <div id="medDatesContainer" style="margin-bottom:14px;"></div>
+
+      <div style="border-top:1px solid #E2E8F0;padding-top:14px;">
+        <label class="field-label" id="dateFormLabel" for="manualDateInput">إضافة تاريخ صلاحية جديد (لوحة الأرقام)</label>
+        <input id="manualDateInput" type="text" inputmode="tel" class="input input-ltr" placeholder="مثال: 30/06/2027 أو 06/2027" autocomplete="off" />
+        <div id="manualDatePreview" class="date-preview hidden"></div>
+
+        <div class="inline-scan-btns">
+          <button type="button" class="btn btn-sm btn-secondary" id="btnModalScan">📷 مسح باركود</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnModalGallery">🖼️ من الاستديو</button>
+        </div>
+
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-primary" id="btnSaveDate">حفظ التاريخ</button>
+          <button type="button" class="btn btn-outline hidden" id="btnCancelEdit" style="min-width:90px;">إلغاء</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== ADD MEDICATION MODAL ===== -->
+  <div id="addMedModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h2 class="modal-title">➕ إضافة دواء جديد</h2>
+        <button type="button" class="modal-close" id="btnCloseAddMed">✕</button>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <label class="field-label" for="newMedDept">القسم</label>
+        <select id="newMedDept" class="input"></select>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <label class="field-label" for="newMedName">اسم الدواء</label>
+        <input id="newMedName" type="text" class="input input-ltr" placeholder="Example: Paracetamol 1g Vial" autocomplete="off" />
+      </div>
+
+      <div style="margin-bottom:14px;">
+        <label class="field-label" for="newMedDate">تاريخ الصلاحية الأول (اختياري)</label>
+        <input id="newMedDate" type="text" inputmode="tel" class="input input-ltr" placeholder="30/06/2027 أو 06/2027" autocomplete="off" />
+        <div id="newMedDatePreview" class="date-preview hidden"></div>
+        <div class="inline-scan-btns">
+          <button type="button" class="btn btn-sm btn-secondary" id="btnNewMedScan">📷 مسح باركود</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnNewMedGallery">🖼️ من الاستديو</button>
+        </div>
+      </div>
+
+      <button type="button" class="btn btn-primary" id="btnConfirmAddMed">حفظ الدواء الجديد</button>
+    </div>
+  </div>
+
+  <!-- ===== SETTINGS MODAL ===== -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h2 class="modal-title">⚙️ الإعدادات</h2>
+        <button type="button" class="modal-close" id="btnCloseSettings">✕</button>
+      </div>
+
+      <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:13px;padding:12px;margin-bottom:14px;font-size:13px;">
+        <div><strong>الموظف:</strong> <span id="setUserName"></span></div>
+        <div style="margin-top:4px;"><strong>البريد:</strong> <span id="setUserEmail" style="direction:ltr;display:inline-block;"></span></div>
+      </div>
+
+      <button type="button" class="btn btn-danger" id="btnLogout" style="width:100%;">تسجيل الخروج</button>
+    </div>
+  </div>
+
+  <!-- ===== PWA CAMERA SCANNER OVERLAY ===== -->
+  <div id="pwaScannerOverlay" class="pwa-scanner-overlay hidden">
+    <div class="pwa-scanner-top">
+      <button type="button" class="btn btn-sm btn-outline" id="btnClosePwaScanner" style="background:rgba(255,255,255,0.15);color:#fff;border-color:rgba(255,255,255,0.25);">✕ إغلاق</button>
+      <strong>مسح باركود الدواء</strong>
+      <div style="width:60px;"></div>
+    </div>
+    <div class="pwa-scanner-body">
+      <div id="pwaQrReader"></div>
+    </div>
+    <div class="pwa-scanner-hint">وجّه الكاميرا نحو الباركود المربع (DataMatrix) أو الشريطي على علبة الدواء</div>
+  </div>
+
+  <!-- ===== OCR BUSY OVERLAY ===== -->
+  <div id="ocrBusyOverlay" class="ocr-busy-overlay hidden">
+    <div class="spinner"></div>
+    <div id="ocrBusyText" style="font-size:15px;font-weight:700;">جاري قراءة تاريخ الانتهاء من الصورة...</div>
+  </div>
+
+  <!-- Hidden Gallery Input & Helper Div -->
+  <input id="galleryFileInput" type="file" accept="image/*" class="hidden" />
+  <div id="fileQrHelper" class="hidden"></div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="parser.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
