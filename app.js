@@ -247,6 +247,11 @@
       if (cancelBtn) cancelBtn.classList.add('hidden');
       setBusy(false);
 
+      if (!state.meds.length || !state.departments.length) {
+        setBusy(true, 'جاري تحميل قائمة أدوية الشيت للمطابقة...');
+        await loadMedications(true);
+        setBusy(false);
+      }
       state.pdfRawLines = allLines;
       $('pdfFileName').textContent = file.name + (pdfCancelRequested ? ' (قراءة جزئية)' : '');
 

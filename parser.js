@@ -388,7 +388,7 @@
       .replace(/الطلب|ب\s*ل\s*ط\s*ل\s*ا|التشغيلة|ة\s*ل\s*ي\s*غ\s*ش\s*ت\s*ل\s*ا|الكمية|ة\s*ي\s*م\s*ك\s*ل\s*ا/g, ' ');
 
     // Strip NUPCO table right-side columns (Item Family, Client ID, Cust Item Code, QU, Quantity)
-    s = s.replace(/\b(TBCAP|HOSPD|HOSPB|COLDM|SOLU|MMIX|SYRP|ANTBI|Unknown|MOH-QASSIM|MOHD2D-RASS|MOH\s*QASSIM)\b.*$/i, ' ');
+    s = s.replace(/\b(TBCAP|HOSPD|HOSPB|COLDM|TOLDM|SOLU|MMIX|SYRP|ANTBI|Unknown|MOH-QASSIM|MOHD2D-RASS|MOMD2D|MOH\s*QASSIM)\b.*$/i, ' ');
 
     // Strip Batch ... / Expiry Date ... / EXP ... tokens & batch alphanumeric codes on metadata lines
     if (/\b(Batch|Expiry\s*Date|E\s*XP|EXP)\b/i.test(s) || /:\s*[A-Z0-9\-]{4,}/.test(s)) {
@@ -485,8 +485,42 @@
       if (med.dept === 'Injection') return true;
       if (med.dept === 'Tablet' || med.dept === 'Nebulizer') return false;
       const mNorm = normalizeDrugText(med.name || '');
-      if (detectDosageForm(mNorm) === 'oral_solid') return false;
-      if (/\b(inj|vial|amp|iu|ml|%|d5w|insulin|heparin|enoxaparin|magnesium|potassium|dobutamine|lidocaine|atropine|adrenaline|dopamine|noradrenaline|phenytoin 250)\b/.test(mNorm)) return true;
+      if (detectDosageForm(mNorm) === 'oral_solid' || detectDosageForm(mNorm) === 'other_form') return false;
+      // Include all non-tablet/non-oral HA-Hazard and Fridge medications (e.g. Phenytoin 250mg, Enoxaparin, Insulin, Magnesium, etc.)
+      if (med.dept === 'HA-Hazard' || med.dept === 'Fridge') return true;
+    }
+    return false;
+  }
+
+  function levenshtein(a, b) {
+    if (a === b) return 0;
+    const al = a.length, bl = b.length;
+    if (!al) return bl;
+    if (!bl) return al;
+    if (Math.abs(al - bl) > 2) return 3;
+    const prev = new Array(bl + 1);
+    const curr = new Array(bl + 1);
+    for (let j = 0; j <= bl; j++) prev[j] = j;
+    for (let i = 1; i <= al; i++) {
+      curr[0] = i;
+      for (let j = 1; j <= bl; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      }
+      for (let j = 0; j <= bl; j++) prev[j] = curr[j];
+    }
+    return prev[bl];
+  }
+
+  function fuzzyWordInLine(word, lineWords, normLine) {
+    if (normLine.includes(word)) return true;
+    if (word.length >= 6 && normLine.includes(word.slice(0, -1))) return true;
+    const maxDist = word.length >= 8 ? 2 : (word.length >= 5 ? 1 : 0);
+    if (maxDist === 0) return false;
+    for (let i = 0; i < lineWords.length; i++) {
+      const lw = lineWords[i];
+      if (lw.length < 4) continue;
+      if (levenshtein(word, lw) <= maxDist) return true;
     }
     return false;
   }
@@ -530,7 +564,9 @@
     function findBestInPool(normLine, searchPool) {
       const lineStrengths = extractStrengthTokens(normLine);
       const lineNums = extractNumericStrengths(lineStrengths);
+      const lineWords = extractDrugWordTokens(normLine);
       const lineForm = detectDosageForm(normLine);
+      const compactLine = normLine.replace(/[^a-z0-9\u0600-\u06FF%]/g, '');
       let best = null;
       let bestScore = 0;
 
@@ -539,54 +575,59 @@
         const entry = searchPool[i];
         if (!entry.words.length) continue;
 
-        // Safety guards BEFORE exact containment:
         // 1) Never match an Insulin product to a non-insulin drug (e.g. Protamine Sulfate)
         if (lineIsInsulin && !entry.norm.includes('insulin')) continue;
         // 2) Prevent oral tablets/capsules matching Injection-only sheet entries & vice versa
         if (lineForm === 'oral_solid' && entry.med.dept === 'Injection') continue;
         if (lineForm === 'inj' && entry.med.dept === 'Tablet') continue;
+        if (lineForm === 'inj' && entry.form === 'oral_solid') continue;
+        if (lineForm === 'oral_solid' && entry.form === 'inj') continue;
 
         let score = 0;
-        if (normLine.includes(entry.norm)) {
-          score = 120 + entry.norm.length;
+        const compactEntry = entry.norm.replace(/[^a-z0-9\u0600-\u06FF%]/g, '');
+        if (normLine.includes(entry.norm) || (compactEntry.length >= 6 && compactLine.includes(compactEntry))) {
+          score = 130 + entry.norm.length;
         } else {
           const primaryWord = entry.words[0];
-          const primaryFound = normLine.includes(primaryWord) ||
-            (primaryWord.length >= 6 && normLine.includes(primaryWord.slice(0, -1)));
+          const primaryFound = fuzzyWordInLine(primaryWord, lineWords, normLine);
           if (!primaryFound) continue;
 
           let matchedWords = 0;
           entry.words.forEach(w => {
-            if (normLine.includes(w) || (w.length >= 6 && normLine.includes(w.slice(0, -1)))) {
+            if (fuzzyWordInLine(w, lineWords, normLine)) {
               matchedWords++;
             }
           });
           const wordRatio = matchedWords / entry.words.length;
-          if (wordRatio < 0.55) continue;
+          if (wordRatio < 0.5) continue;
 
-          // Dosage form guard: prevent "PARACETAMOL 500 MG TABLET" matching "Injection: Paracetamol"
-          if (lineForm === 'oral_solid' && entry.med.dept === 'Injection') continue;
-          if (lineForm === 'inj' && entry.med.dept === 'Tablet') continue;
-
+          // Concentration / Strength is the #1 check:
+          // Match exact strength (e.g. 250mg, 20%, 1g, 750mg) OR matching numeric concentration (e.g. 250 in 250mg/5ml, or 8 in Dexamethasone 8)
           if (entry.strengths.length > 0 && lineStrengths.length > 0) {
             const entryNums = extractNumericStrengths(entry.strengths);
-            const exactStrengths = entry.strengths.filter(st => normLine.includes(st) || lineStrengths.includes(st));
+            const exactStrengths = entry.strengths.filter(st =>
+              normLine.includes(st) ||
+              lineStrengths.includes(st) ||
+              lineStrengths.some(ls => ls.startsWith(st + '/'))
+            );
             const numStrengths = entryNums.filter(n => lineNums.includes(n));
             if (exactStrengths.length > 0) {
-              score += exactStrengths.length * 40;
-            } else if (numStrengths.length > 0 && lineStrengths.some(st => /^\d+(?:\.\d+)?$/.test(st))) {
-              // e.g. PDF has "DEXAMETHASONE SODIUM PHOSPHATE 8" and sheet has "Dexamethasone 8mg"
-              score += numStrengths.length * 30;
+              score += exactStrengths.length * 45;
+            } else if (numStrengths.length > 0) {
+              // Ensure we don't confuse units like 20% vs 20mg
+              const entryHasPct = entry.strengths.some(st => st.includes('%'));
+              const lineHasPct = lineStrengths.some(st => st.includes('%'));
+              if (entryHasPct !== lineHasPct) continue;
+              score += numStrengths.length * 32;
             } else {
-              continue; // Reject conflicting strength (e.g. 500mg vs 100mg)
+              continue; // Reject conflicting concentration (e.g. 500mg vs 100mg, 5% vs 20%)
             }
           }
 
-          // Bonus for matching department form
           if (lineForm === 'inj' && (entry.med.dept === 'Injection' || entry.med.dept === 'HA-Hazard')) score += 15;
           if (lineForm === 'oral_solid' && entry.med.dept === 'Tablet') score += 15;
 
-          score += Math.round(wordRatio * 60) + matchedWords * 12;
+          score += Math.round(wordRatio * 60) + matchedWords * 14;
         }
 
         if (score > bestScore) {
