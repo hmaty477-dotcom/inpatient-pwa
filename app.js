@@ -251,9 +251,11 @@
       $('pdfFileName').textContent = file.name + (pdfCancelRequested ? ' (قراءة جزئية)' : '');
 
       const sel = $('pdfDeptFilter');
-      sel.innerHTML = `<option value="ALL">كل أقسام الشيت الـ 6 (تلقائي حسب قسم كل دواء)</option>` +
-        state.departments.map(d => `<option value="${d.name}">${d.icon} ${d.label} (${d.name}) فقط</option>`).join('');
-      sel.value = state.activeDept !== 'ALL' ? state.activeDept : 'ALL';
+      sel.innerHTML = `<option value="INJ_ONLY">💉 الإبر والحقن فقط (يخفي الحبوب والكريمات والأكياس)</option>` +
+        `<option value="Injection">💉 قسم الحقن (Injection) فقط</option>` +
+        `<option value="ALL">كل أقسام الشيت الـ 6 (تلقائي حسب قسم كل دواء)</option>` +
+        state.departments.filter(d => d.name !== 'Injection').map(d => `<option value="${d.name}">${d.icon} ${d.label} (${d.name}) فقط</option>`).join('');
+      sel.value = (state.activeDept && state.activeDept !== 'ALL' && state.activeDept !== 'Injection') ? state.activeDept : 'INJ_ONLY';
 
       recomputePdfMatches();
       $('pdfModal').classList.remove('hidden');
@@ -297,7 +299,7 @@
 
     // Section 1: Matched medications already in Sheet
     if (res.matched.length) {
-      html += `<div class="pdf-section-title"><span>✅ متطابقة مع الشيت (جاهزة)</span><span>${res.matched.length}</span></div>`;
+      html += `<div class="pdf-section-title"><span>✅ موجود بالشيت (تاريخ جديد — حدّد ما تريد إضافته)</span><span>${res.matched.length}</span></div>`;
       html += res.matched.map((item, idx) => `
         <div class="pdf-match-card">
           <div class="pdf-match-top">

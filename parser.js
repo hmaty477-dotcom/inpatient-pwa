@@ -470,14 +470,34 @@
   }
 
   function detectDosageForm(norm) {
-    if (/\b(inj|vial|amp|iv|im|pen|prefilled|autoinjector)\b/.test(norm)) return 'inj';
-    if (/\b(tab|cap|chewable|scored)\b/.test(norm)) return 'oral_solid';
-    if (/\b(syrup|oral liquid|suspension|drops|spray|inhaler|cream|ointment)\b/.test(norm)) return 'other_form';
+    if (/\b(tab|cap|chewable|scored|lozenge)\b/.test(norm)) return 'oral_solid';
+    if (/\b(syrup|oral liquid|suspension|drops|spray|inhaler|cream|ointment|gel|lotion|bag|swab|container|needle|needles|powder oral|pwdr orl)\b/.test(norm)) return 'other_form';
+    if (/\b(inj|vial|amp|iv|im|sc|pen|prefilled|autoinjector|infusion|d5w|normal saline|water for inj|meq\/ml|mg\/\d*\.?\d*ml|g\/\d+ml|iu\/ml|iu pen)\b/.test(norm)) return 'inj';
     return 'unknown';
   }
 
+  function isInjectableRecord(rawName, med) {
+    const norm = normalizeDrugText(rawName || '');
+    const form = detectDosageForm(norm);
+    if (form === 'oral_solid' || form === 'other_form') return false;
+    if (form === 'inj') return true;
+    if (med) {
+      if (med.dept === 'Injection') return true;
+      if (med.dept === 'Tablet' || med.dept === 'Nebulizer') return false;
+      const mNorm = normalizeDrugText(med.name || '');
+      if (detectDosageForm(mNorm) === 'oral_solid') return false;
+      if (/\b(inj|vial|amp|iu|ml|%|d5w|insulin|heparin|enoxaparin|magnesium|potassium|dobutamine|lidocaine|atropine|adrenaline|dopamine|noradrenaline|phenytoin 250)\b/.test(mNorm)) return true;
+    }
+    return false;
+  }
+
   function matchPDFRowsToSheet(pdfLines, sheetMeds, deptFilter, gtinMap) {
-    const pool = (sheetMeds || []).filter(m => !deptFilter || deptFilter === 'ALL' || m.dept === deptFilter);
+    const injOnlyMode = (deptFilter === 'INJ_ONLY' || deptFilter === 'Injection');
+    const pool = (sheetMeds || []).filter(m => {
+      if (!deptFilter || deptFilter === 'ALL') return true;
+      if (deptFilter === 'INJ_ONLY') return m.dept === 'Injection' || isInjectableRecord(m.name, m);
+      return m.dept === deptFilter;
+    });
     const preparedPool = pool.map(m => {
       const norm = normalizeDrugText(m.name);
       return {
@@ -636,8 +656,13 @@
         if (alreadyInSheet) {
           duplicates.push({ med: best, expiry: exp, sourceLine: combinedSource, sourceLabel: parsed.sourceLabel });
         } else {
-          matched.push({ med: best, expiry: exp, sourceLine: combinedSource, sourceLabel: parsed.sourceLabel, selected: true });
+          matched.push({ med: best, expiry: exp, sourceLine: combinedSource, sourceLabel: parsed.sourceLabel, selected: false });
         }
+        continue;
+      }
+
+      // If user selected Injections Only or Injection dept, hide tablets/capsules/creams/bags/swabs from outside list too!
+      if (injOnlyMode && !isInjectableRecord(candidateName + ' ' + combinedSource, null)) {
         continue;
       }
 
@@ -657,7 +682,7 @@
 
       // Auto-guess department for new drug based on dosage form
       const form = detectDosageForm(normLine);
-      let defaultDept = (deptFilter && deptFilter !== 'ALL') ? deptFilter : 'Injection';
+      let defaultDept = (deptFilter && deptFilter !== 'ALL' && deptFilter !== 'INJ_ONLY') ? deptFilter : 'Injection';
       if (deptFilter === 'ALL' || !deptFilter) {
         if (form === 'oral_solid') defaultDept = 'Tablet';
         else if (normLine.includes('insulin')) defaultDept = 'Fridge';
