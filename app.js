@@ -26,6 +26,7 @@
     // PDF import state
     pdfRawLines: [],
     pdfMatchResult: null,
+    pdfActiveTab: 'matched',
     // GTIN modal state
     activeGtin: null,
     activeGtinMed: null,
@@ -283,7 +284,46 @@
     $('pdfCountDup').textContent = res.duplicates.length;
     $('pdfCountIgnored').textContent = res.outside.length;
 
+    // Pick initial tab that has items
+    if (res.matched.length > 0) state.pdfActiveTab = 'matched';
+    else if (res.outside.length > 0) state.pdfActiveTab = 'outside';
+    else if (res.duplicates.length > 0) state.pdfActiveTab = 'dup';
+    else state.pdfActiveTab = 'matched';
+
+    // Wire the 3 top summary boxes as instant tabs
+    const tabMap = [
+      { id: 'pdfJumpMatched', tab: 'matched' },
+      { id: 'pdfJumpDup', tab: 'dup' },
+      { id: 'pdfJumpOutside', tab: 'outside' }
+    ];
+    tabMap.forEach(({ id, tab }) => {
+      const el = $(id);
+      if (!el) return;
+      el.onclick = () => {
+        state.pdfActiveTab = tab;
+        renderPdfTabContent();
+      };
+    });
+
+    renderPdfTabContent();
+  }
+
+  function renderPdfTabContent() {
+    const res = state.pdfMatchResult;
     const wrap = $('pdfMatchedList');
+    if (!res) return;
+
+    // Highlight active top summary box
+    const tabMap = [
+      { id: 'pdfJumpMatched', tab: 'matched' },
+      { id: 'pdfJumpDup', tab: 'dup' },
+      { id: 'pdfJumpOutside', tab: 'outside' }
+    ];
+    tabMap.forEach(({ id, tab }) => {
+      const el = $(id);
+      if (el) el.classList.toggle('jump-active', state.pdfActiveTab === tab);
+    });
+
     if (!res.matched.length && !res.outside.length && !res.duplicates.length) {
       wrap.innerHTML = '<div class="loading-empty" style="padding:22px 10px;">لم يتم العثور على تواريخ انتهاء في ملف الـ PDF.<br><small>تأكد أن الملف يحتوي على تواريخ (باركود أو EXP أو تاريخ الانتهاء) أو غير محمي بكلمة مرور.</small></div>';
       $('btnConfirmPdfImport').disabled = true;
@@ -302,111 +342,102 @@
 
     let html = '';
 
-    // Section 1: Matched medications already in Sheet
-    if (res.matched.length) {
-      html += `<div class="pdf-section-title" id="pdfSecMatched"><span>✅ موجود بالشيت (تاريخ جديد — حدّد ما تريد إضافته)</span><span>${res.matched.length}</span></div>`;
-      html += res.matched.map((item, idx) => `
-        <div class="pdf-match-card">
-          <div class="pdf-match-top">
-            <input type="checkbox" class="pdf-match-check" data-pdf-idx="${idx}" ${item.selected ? 'checked' : ''} />
-            <div style="flex:1;">
-              <div style="font-size:14px;font-weight:800;direction:ltr;text-align:right;color:#0F172A;">${escapeHtml(item.med.name)}</div>
-              <div style="margin-top:3px;">
-                <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
-                ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+    if (state.pdfActiveTab === 'matched') {
+      if (!res.matched.length) {
+        html = '<div class="loading-empty" style="padding:22px 10px;">لا توجد أصناف متطابقة بتواريخ جديدة في هذا القسم.<br><small>اضغط على "متوفر بنفس التاريخ" أو "خارج الشيت" أعلاه لعرض البقية.</small></div>';
+      } else {
+        html += `<div class="pdf-section-title" id="pdfSecMatched"><span>✅ موجود بالشيت (تاريخ جديد — حدّد ما تريد إضافته)</span><span>${res.matched.length}</span></div>`;
+        html += res.matched.map((item, idx) => `
+          <div class="pdf-match-card">
+            <div class="pdf-match-top">
+              <input type="checkbox" class="pdf-match-check" data-pdf-idx="${idx}" ${item.selected ? 'checked' : ''} />
+              <div style="flex:1;">
+                <div style="font-size:14px;font-weight:800;direction:ltr;text-align:right;color:#0F172A;">${escapeHtml(item.med.name)}</div>
+                <div style="margin-top:3px;">
+                  <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
+                  ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+                </div>
               </div>
             </div>
-          </div>
-          <div class="pdf-date-edit">
-            <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
-            <input type="text" inputmode="tel" data-pdf-date="${idx}" value="${item.expiry.dateStr}" />
-          </div>
-        </div>
-      `).join('');
-    }
-
-    // Section 1B: Already available in Sheet with the exact same date
-    if (res.duplicates.length) {
-      html += `<div class="pdf-section-title sec-avail" id="pdfSecDup"><span>✅ متوفر بالشيت بنفس التاريخ</span><span>${res.duplicates.length}</span></div>`;
-      html += res.duplicates.map(item => `
-        <div class="pdf-avail-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div style="font-size:14px;font-weight:800;direction:ltr;text-align:left;color:#0F172A;flex:1;">${escapeHtml(item.med.name)}</div>
-            <span class="avail-badge avail-yes">متوفر</span>
-          </div>
-          <div style="margin-top:6px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
-            <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
-            <span class="date-pill dp-blue">📅 ${escapeHtml(item.expiry.dateStr)}</span>
-            ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
-          </div>
-          <div style="margin-top:5px;font-size:11.5px;color:#0369A1;font-weight:600;">
-            موجود بالفعل في الشيت كمتوفر بنفس التاريخ (لا حاجة لتكراره)
-          </div>
-        </div>
-      `).join('');
-    }
-
-    // Section 2: Outside Sheet medications shown for user review & approval
-    if (res.outside.length) {
-      html += `<div class="pdf-section-title sec-warn" id="pdfSecOutside"><span>⚠️ خارج الشيت — فعّل الصح للموافقة على إضافته</span><span>${res.outside.length}</span></div>`;
-      html += res.outside.map((item, idx) => `
-        <div class="pdf-outside-card ${item.selected ? 'approved' : ''}" id="outCard_${idx}">
-          <div class="pdf-match-top">
-            <input type="checkbox" class="pdf-match-check" data-out-check="${idx}" ${item.selected ? 'checked' : ''} />
-            <div style="flex:1;min-width:0;">
-              <input type="text" class="pdf-name-input" data-out-name="${idx}" value="${escapeHtml(item.extractedName)}" />
-              <div style="margin-top:4px;font-size:11px;color:#64748B;">
-                ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
-                ${item.suggestedMed ? `<span style="color:#047857;font-weight:700;">💡 أقرب دواء بالشيت: ${escapeHtml(item.suggestedMed.name)}</span>` : '<span>غير موجود بنفس الاسم في الشيت</span>'}
-              </div>
+            <div class="pdf-date-edit">
+              <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
+              <input type="text" inputmode="tel" data-pdf-date="${idx}" value="${item.expiry.dateStr}" />
             </div>
           </div>
-          <div class="pdf-date-edit">
-            <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
-            <input type="text" inputmode="tel" data-out-date="${idx}" value="${item.expiry.dateStr}" />
+        `).join('');
+      }
+    } else if (state.pdfActiveTab === 'dup') {
+      if (!res.duplicates.length) {
+        html = '<div class="loading-empty" style="padding:22px 10px;">لا توجد أصناف مسجلة مسبقاً بنفس التاريخ في هذا القسم.</div>';
+      } else {
+        html += `<div class="pdf-section-title sec-avail" id="pdfSecDup"><span>✅ متوفر بالشيت بنفس التاريخ</span><span>${res.duplicates.length}</span></div>`;
+        html += res.duplicates.map(item => `
+          <div class="pdf-avail-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="font-size:14px;font-weight:800;direction:ltr;text-align:left;color:#0F172A;flex:1;">${escapeHtml(item.med.name)}</div>
+              <span class="avail-badge avail-yes">متوفر</span>
+            </div>
+            <div style="margin-top:6px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+              <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
+              <span class="date-pill dp-blue">📅 ${escapeHtml(item.expiry.dateStr)}</span>
+              ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+            </div>
+            <div style="margin-top:5px;font-size:11.5px;color:#0369A1;font-weight:600;">
+              موجود بالفعل في الشيت كمتوفر بنفس التاريخ (لا حاجة لتكراره)
+            </div>
           </div>
-          <div class="pdf-outside-controls">
-            <select data-out-action="${idx}">
-              <option value="add" ${item.action === 'add' ? 'selected' : ''}>➕ إضافة كدواء جديد</option>
-              <option value="map" ${item.action === 'map' ? 'selected' : ''}>🔗 ربط بدواء بالشيت</option>
-            </select>
-            <select data-out-dept="${idx}" class="${item.action === 'add' ? '' : 'hidden'}">
-              ${deptOptionsHtml}
-            </select>
-            <select data-out-med="${idx}" class="${item.action === 'map' ? '' : 'hidden'}" style="direction:ltr;">
-              <option value="">-- اختر الدواء من الشيت --</option>
-              ${medOptionsHtml}
-            </select>
+        `).join('');
+      }
+    } else if (state.pdfActiveTab === 'outside') {
+      if (!res.outside.length) {
+        html = '<div class="loading-empty" style="padding:22px 10px;">لا توجد أصناف خارج الشيت في هذا القسم.</div>';
+      } else {
+        html += `<div class="pdf-section-title sec-warn" id="pdfSecOutside"><span>⚠️ خارج الشيت — فعّل الصح للموافقة على إضافته</span><span>${res.outside.length}</span></div>`;
+        html += res.outside.map((item, idx) => `
+          <div class="pdf-outside-card ${item.selected ? 'approved' : ''}" id="outCard_${idx}">
+            <div class="pdf-match-top">
+              <input type="checkbox" class="pdf-match-check" data-out-check="${idx}" ${item.selected ? 'checked' : ''} />
+              <div style="flex:1;min-width:0;">
+                <input type="text" class="pdf-name-input" data-out-name="${idx}" value="${escapeHtml(item.extractedName)}" />
+                <div style="margin-top:4px;font-size:11px;color:#64748B;">
+                  ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+                  ${item.suggestedMed ? `<span style="color:#047857;font-weight:700;">💡 أقرب دواء بالشيت: ${escapeHtml(item.suggestedMed.name)}</span>` : '<span>غير موجود بنفس الاسم في الشيت</span>'}
+                </div>
+              </div>
+            </div>
+            <div class="pdf-date-edit">
+              <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
+              <input type="text" inputmode="tel" data-out-date="${idx}" value="${item.expiry.dateStr}" />
+            </div>
+            <div class="pdf-outside-controls">
+              <select data-out-action="${idx}">
+                <option value="add" ${item.action === 'add' ? 'selected' : ''}>➕ إضافة كدواء جديد</option>
+                <option value="map" ${item.action === 'map' ? 'selected' : ''}>🔗 ربط بدواء بالشيت</option>
+              </select>
+              <select data-out-dept="${idx}" class="${item.action === 'add' ? '' : 'hidden'}">
+                ${deptOptionsHtml}
+              </select>
+              <select data-out-med="${idx}" class="${item.action === 'map' ? '' : 'hidden'}" style="direction:ltr;">
+                <option value="">-- اختر الدواء من الشيت --</option>
+                ${medOptionsHtml}
+              </select>
+            </div>
           </div>
-        </div>
-      `).join('');
+        `).join('');
+      }
     }
 
     wrap.innerHTML = html;
+    wrap.scrollTop = 0;
 
-    // Bind clickable top summary cards to scroll smoothly to each section
-    document.querySelectorAll('[data-pdf-jump]').forEach(card => {
-      card.classList.remove('jump-active');
-      card.onclick = () => {
-        const targetId = card.dataset.pdfJump;
-        const targetEl = $(targetId);
-        if (!targetEl) {
-          showToast('لا توجد أصناف في هذا القسم حالياً.', 1800);
-          return;
-        }
-        document.querySelectorAll('[data-pdf-jump]').forEach(c => c.classList.remove('jump-active'));
-        card.classList.add('jump-active');
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      };
-    });
-
-    // Set initial selected values for outside dropdowns
-    res.outside.forEach((item, idx) => {
-      const deptSel = wrap.querySelector(`[data-out-dept="${idx}"]`);
-      if (deptSel && item.targetDept) deptSel.value = item.targetDept;
-      const medSel = wrap.querySelector(`[data-out-med="${idx}"]`);
-      if (medSel && item.targetMedId) medSel.value = item.targetMedId;
-    });
+    if (state.pdfActiveTab === 'outside') {
+      res.outside.forEach((item, idx) => {
+        const deptSel = wrap.querySelector(`[data-out-dept="${idx}"]`);
+        if (deptSel && item.targetDept) deptSel.value = item.targetDept;
+        const medSel = wrap.querySelector(`[data-out-med="${idx}"]`);
+        if (medSel && item.targetMedId) medSel.value = item.targetMedId;
+      });
+    }
 
     // Matched listeners
     wrap.querySelectorAll('[data-pdf-idx]').forEach(cb => {
@@ -476,7 +507,6 @@
         const medSel = wrap.querySelector(`[data-out-med="${i}"]`);
         if (deptSel) deptSel.classList.toggle('hidden', item.action !== 'add');
         if (medSel) medSel.classList.toggle('hidden', item.action !== 'map');
-        // Auto-approve when user actively configures an outside item
         if (!item.selected) {
           item.selected = true;
           const cb = wrap.querySelector(`[data-out-check="${i}"]`);
