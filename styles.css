@@ -653,3 +653,16 @@ html, body {
   padding: 10px 11px;
   margin-bottom: 8px;
 }
+
+/* ===== V2.6 CLICKABLE SUMMARY JUMP CARDS ===== */
+.pdf-sum-card {
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  user-select: none;
+}
+.pdf-sum-card:active {
+  transform: scale(0.96);
+}
+.pdf-sum-card.jump-active {
+  box-shadow: 0 0 0 2.5px #2563EB;
+}

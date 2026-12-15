@@ -304,7 +304,7 @@
 
     // Section 1: Matched medications already in Sheet
     if (res.matched.length) {
-      html += `<div class="pdf-section-title"><span>✅ موجود بالشيت (تاريخ جديد — حدّد ما تريد إضافته)</span><span>${res.matched.length}</span></div>`;
+      html += `<div class="pdf-section-title" id="pdfSecMatched"><span>✅ موجود بالشيت (تاريخ جديد — حدّد ما تريد إضافته)</span><span>${res.matched.length}</span></div>`;
       html += res.matched.map((item, idx) => `
         <div class="pdf-match-card">
           <div class="pdf-match-top">
@@ -327,7 +327,7 @@
 
     // Section 1B: Already available in Sheet with the exact same date
     if (res.duplicates.length) {
-      html += `<div class="pdf-section-title sec-avail"><span>✅ متوفر بالشيت بنفس التاريخ</span><span>${res.duplicates.length}</span></div>`;
+      html += `<div class="pdf-section-title sec-avail" id="pdfSecDup"><span>✅ متوفر بالشيت بنفس التاريخ</span><span>${res.duplicates.length}</span></div>`;
       html += res.duplicates.map(item => `
         <div class="pdf-avail-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -348,7 +348,7 @@
 
     // Section 2: Outside Sheet medications shown for user review & approval
     if (res.outside.length) {
-      html += `<div class="pdf-section-title sec-warn"><span>⚠️ خارج الشيت — فعّل الصح للموافقة على إضافته</span><span>${res.outside.length}</span></div>`;
+      html += `<div class="pdf-section-title sec-warn" id="pdfSecOutside"><span>⚠️ خارج الشيت — فعّل الصح للموافقة على إضافته</span><span>${res.outside.length}</span></div>`;
       html += res.outside.map((item, idx) => `
         <div class="pdf-outside-card ${item.selected ? 'approved' : ''}" id="outCard_${idx}">
           <div class="pdf-match-top">
@@ -383,6 +383,22 @@
     }
 
     wrap.innerHTML = html;
+
+    // Bind clickable top summary cards to scroll smoothly to each section
+    document.querySelectorAll('[data-pdf-jump]').forEach(card => {
+      card.classList.remove('jump-active');
+      card.onclick = () => {
+        const targetId = card.dataset.pdfJump;
+        const targetEl = $(targetId);
+        if (!targetEl) {
+          showToast('لا توجد أصناف في هذا القسم حالياً.', 1800);
+          return;
+        }
+        document.querySelectorAll('[data-pdf-jump]').forEach(c => c.classList.remove('jump-active'));
+        card.classList.add('jump-active');
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+    });
 
     // Set initial selected values for outside dropdowns
     res.outside.forEach((item, idx) => {
