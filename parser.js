@@ -41,33 +41,40 @@
   }
 
   /**
-   * Parses GS1 DataMatrix / GS1-128 / Rasad (SFDA) barcodes in any AI order.
+   * Extracts BOTH GTIN (01 / EAN-13 / UPC) and Expiry (17) from a medicine barcode.
    */
-  function parseGS1Expiry(raw) {
-    if (!raw) return null;
+  function parseGS1Barcode(raw) {
+    if (!raw) return { gtin: null, expiry: null, raw: '' };
     let s = toEnDigits(String(raw)).trim();
+    const original = s;
 
     // Strip AIM symbology identifiers like ]d2, ]C1, ]Q3, ]e0
     s = s.replace(/^\][A-Za-z][0-9]/, '');
-
-    // Normalize <GS> or ASCII 29 / FNC1 representations to \x1d
     s = s.replace(/<GS>|\[GS\]|\\u001d/gi, '\x1d');
 
-    // Case 1: Parenthesized human-readable GS1 e.g. (01)...(17)270630(10)...
-    const parenMatch = s.match(/\(17\)(\d{6})/);
-    if (parenMatch) {
-      const yymmdd = parenMatch[1];
-      const res = buildResult(
-        parseInt(yymmdd.slice(0, 2), 10),
-        parseInt(yymmdd.slice(2, 4), 10),
-        parseInt(yymmdd.slice(4, 6), 10),
-        'GS1'
-      );
-      if (res) return res;
+    let gtin = null;
+    let expiry = null;
+
+    // Plain EAN-13 / GTIN-14 / UPC-A / EAN-8
+    if (/^\d{8}$|^\d{12,14}$/.test(s)) {
+      gtin = s.padStart(14, '0');
+      return { gtin, expiry: null, raw: original };
     }
 
-    // Case 2: Standard binary/raw GS1 AI walker
-    // Fixed-length AI table (most common pharma AIs)
+    // Parenthesized GS1: (01)06281086001234(17)270630
+    const pGtin = s.match(/\(01\)(\d{14})/);
+    if (pGtin) gtin = pGtin[1];
+    const pExp = s.match(/\(17\)(\d{6})/);
+    if (pExp) {
+      expiry = buildResult(
+        parseInt(pExp[1].slice(0, 2), 10),
+        parseInt(pExp[1].slice(2, 4), 10),
+        parseInt(pExp[1].slice(4, 6), 10),
+        'GS1'
+      );
+    }
+
+    // Standard raw GS1 AI walker
     const fixedAIs = {
       '00': 18, '01': 14, '02': 14,
       '11': 6,  '12': 6,  '13': 6, '15': 6, '16': 6, '17': 6,
@@ -77,7 +84,7 @@
 
     let i = 0;
     let guard = 0;
-    while (i < s.length && guard < 40) {
+    while (i < s.length && guard < 40 && (!gtin || !expiry)) {
       guard++;
       if (s[i] === '\x1d') { i++; continue; }
 
@@ -87,14 +94,15 @@
       if (fixedAIs[ai2] !== undefined) {
         const len = fixedAIs[ai2];
         const val = s.slice(i + 2, i + 2 + len);
-        if (ai2 === '17' && /^\d{6}$/.test(val)) {
-          const res = buildResult(
+        if ((ai2 === '01' || ai2 === '02') && /^\d{14}$/.test(val) && !gtin) {
+          gtin = val;
+        } else if (ai2 === '17' && /^\d{6}$/.test(val) && !expiry) {
+          expiry = buildResult(
             parseInt(val.slice(0, 2), 10),
             parseInt(val.slice(2, 4), 10),
             parseInt(val.slice(4, 6), 10),
             'GS1'
           );
-          if (res) return res;
         }
         i += 2 + len;
         continue;
@@ -112,48 +120,49 @@
           i = nextGs + 1;
           continue;
         }
-        // Fallback when GS separator was stripped by a scanner between variable AI and AI 17:
-        const rest = s.slice(i + 2);
-        const embedded = rest.match(/17(\d{2})(0[1-9]|1[0-2])(00|0[1-9]|[12]\d|3[01])(?=10|21|$)/);
-        if (embedded) {
-          const res = buildResult(
-            parseInt(embedded[1], 10),
-            parseInt(embedded[2], 10),
-            parseInt(embedded[3], 10),
-            'GS1'
-          );
-          if (res) return res;
+        if (!expiry) {
+          const rest = s.slice(i + 2);
+          const embedded = rest.match(/17(\d{2})(0[1-9]|1[0-2])(00|0[1-9]|[12]\d|3[01])(?=10|21|$)/);
+          if (embedded) {
+            expiry = buildResult(
+              parseInt(embedded[1], 10),
+              parseInt(embedded[2], 10),
+              parseInt(embedded[3], 10),
+              'GS1'
+            );
+          }
         }
         break;
       }
 
-      // Unknown AI: advance past next GS if present
       const nextGs = s.indexOf('\x1d', i + 1);
-      if (nextGs !== -1) {
-        i = nextGs + 1;
-      } else {
-        break;
+      if (nextGs !== -1) i = nextGs + 1;
+      else break;
+    }
+
+    if (!gtin) {
+      const mGtin = s.match(/(?:^|\x1d)01(\d{14})/);
+      if (mGtin) gtin = mGtin[1];
+    }
+    if (!expiry) {
+      const fb = s.match(/(?:^|\x1d|01\d{14})17(\d{2})(0[1-9]|1[0-2])(00|0[1-9]|[12]\d|3[01])/);
+      if (fb) {
+        expiry = buildResult(
+          parseInt(fb[1], 10),
+          parseInt(fb[2], 10),
+          parseInt(fb[3], 10),
+          'GS1'
+        );
       }
     }
 
-    // Case 3: Fallback scan after \x1d or GTIN
-    const fb = s.match(/(?:^|\x1d|01\d{14})17(\d{2})(0[1-9]|1[0-2])(00|0[1-9]|[12]\d|3[01])/);
-    if (fb) {
-      const res = buildResult(
-        parseInt(fb[1], 10),
-        parseInt(fb[2], 10),
-        parseInt(fb[3], 10),
-        'GS1'
-      );
-      if (res) return res;
-    }
-
-    return null;
+    return { gtin, expiry, raw: original };
   }
 
-  /**
-   * Parses printed expiry dates from OCR text (distinguishing EXP from MFG, always preferring latest/expiry date).
-   */
+  function parseGS1Expiry(raw) {
+    return parseGS1Barcode(raw).expiry;
+  }
+
   function parseOCRExpiry(rawText) {
     if (!rawText) return null;
     const text = toEnDigits(String(rawText)).replace(/\r/g, '\n');
@@ -170,7 +179,6 @@
     const MFG_RE = /(?:^|[^A-Z])(MFG|MFD|M\.F\.G|M\.D\.?|PROD|PRODUCTION|FAB|MANUF|DOM|PD)\b|إنتاج|انتاج|تصنيع|تاريخ الإنتاج/i;
 
     function scoreLocalContext(line, matchIndex, prevLine) {
-      // Look closely at the 24 characters immediately preceding the date on the same line
       const before = line.slice(Math.max(0, matchIndex - 24), matchIndex);
       const hasExpBefore = EXP_RE.test(before);
       const hasMfgBefore = MFG_RE.test(before);
@@ -178,14 +186,12 @@
       if (hasExpBefore && !hasMfgBefore) return 100;
       if (hasMfgBefore && !hasExpBefore) return -100;
 
-      // If both appear before (e.g. "MFG 01/2024 EXP 01/2027"), check which keyword is CLOSER to the date
       if (hasExpBefore && hasMfgBefore) {
         const lastExp = before.search(/EXP|USE\s*BY|VALID|BB|انتهاء|صلاحية/i);
         const lastMfg = before.search(/MFG|MFD|PROD|FAB|MANUF|إنتاج|انتاج/i);
         return lastExp > lastMfg ? 100 : -100;
       }
 
-      // If nothing right before on the same line, check the previous line ONLY if it's a pure label line (no dates on prevLine)
       if (prevLine && !/\d{2}[\/\-\.\s]\d{2,4}/.test(prevLine)) {
         if (EXP_RE.test(prevLine) && !MFG_RE.test(prevLine)) return 80;
         if (MFG_RE.test(prevLine) && !EXP_RE.test(prevLine)) return -80;
@@ -195,14 +201,10 @@
 
     function addCandidate(res, localScore) {
       if (!res) return;
-      // Strong future/recent preference: manufacturing dates are in the past (>180 days ago)
       let score = localScore;
-      if (res.daysLeft >= -90) {
-        score += 40;
-      } else if (res.daysLeft < -180) {
-        score -= 40;
-      }
-      // Deduplicate by ISO date, keeping the highest score
+      if (res.daysLeft >= -90) score += 40;
+      else if (res.daysLeft < -180) score -= 40;
+
       const existing = candidates.find(c => c.res.iso === res.iso);
       if (existing) {
         if (score > existing.score) existing.score = score;
@@ -215,52 +217,41 @@
       const prevLine = idx > 0 ? lines[idx - 1] : '';
       let m;
 
-      // Pattern A: DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
       const reDMY = /(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(20\d{2}|\d{2})(?!\d)/g;
       while ((m = reDMY.exec(line)) !== null) {
-        const d = parseInt(m[1], 10), mo = parseInt(m[2], 10), y = parseInt(m[3], 10);
-        addCandidate(buildResult(y, mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
+        addCandidate(buildResult(parseInt(m[3], 10), parseInt(m[2], 10), parseInt(m[1], 10), 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Pattern B: YYYY-MM-DD or YYYY/MM/DD
       const reYMD = /(20\d{2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})(?!\d)/g;
       while ((m = reYMD.exec(line)) !== null) {
-        const y = parseInt(m[1], 10), mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
-        addCandidate(buildResult(y, mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
+        addCandidate(buildResult(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Pattern C: DD MMM YYYY or MMM YYYY or MMM-YY
       const reTextMon = /(?:(\d{1,2})\s*[\-\/\.\s]\s*)?\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)[A-Z]*\s*[\-\/\.\s]?\s*(20\d{2}|\d{2})\b/gi;
       while ((m = reTextMon.exec(line)) !== null) {
         const d = m[1] ? parseInt(m[1], 10) : 0;
         const mo = monthMap[m[2].toUpperCase().slice(0, 4)] || monthMap[m[2].toUpperCase().slice(0, 3)];
-        const y = parseInt(m[3], 10);
-        addCandidate(buildResult(y, mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
+        addCandidate(buildResult(parseInt(m[3], 10), mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Pattern D: MM/YYYY or MM-YYYY or MM.YYYY or MM/YY (and space-separated MM 20YY)
       const reMY = /(?<![\/\-\.\d])(0?[1-9]|1[0-2])\s*(?:[\/\-\.]|\s+)\s*(20\d{2})(?![\/\-\.\d])/g;
       while ((m = reMY.exec(line)) !== null) {
-        const mo = parseInt(m[1], 10), y = parseInt(m[2], 10);
-        addCandidate(buildResult(y, mo, 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
-      }
-      const reMYShort = /(?<![\/\-\.\d])(0?[1-9]|1[0-2])\s*[\/\-\.]\s*(\d{2})(?![\/\-\.\d])/g;
-      while ((m = reMYShort.exec(line)) !== null) {
-        const mo = parseInt(m[1], 10), y = parseInt(m[2], 10);
-        addCandidate(buildResult(y, mo, 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
+        addCandidate(buildResult(parseInt(m[2], 10), parseInt(m[1], 10), 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Pattern E: YYYY/MM or YYYY-MM
+      const reMYShort = /(?<![\/\-\.\d])(0?[1-9]|1[0-2])\s*[\/\-\.]\s*(\d{2})(?![\/\-\.\d])/g;
+      while ((m = reMYShort.exec(line)) !== null) {
+        addCandidate(buildResult(parseInt(m[2], 10), parseInt(m[1], 10), 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
+      }
+
       const reYM = /(?<![\/\-\.\d])(20\d{2})\s*[\/\-\.]\s*(0?[1-9]|1[0-2])(?![\/\-\.\d])/g;
       while ((m = reYM.exec(line)) !== null) {
-        const y = parseInt(m[1], 10), mo = parseInt(m[2], 10);
-        addCandidate(buildResult(y, mo, 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
+        addCandidate(buildResult(parseInt(m[1], 10), parseInt(m[2], 10), 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
     });
 
     if (!candidates.length) return null;
 
-    // Sort by: highest score first, then ALWAYS the LATEST date (expiry is always after manufacturing)
     candidates.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       return b.res.iso.localeCompare(a.res.iso);
@@ -269,78 +260,188 @@
     return candidates[0].res;
   }
 
-  /**
-   * Fast manual date parser (DD/MM/YYYY, MM/YYYY, DDMMYYYY, MMYYYY, supports / or - and Arabic digits).
-   */
   function parseManualDate(input) {
     const clean = toEnDigits(String(input || '')).trim();
     if (!clean) return null;
 
-    // 1. DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
     let m = clean.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
-    if (m) {
-      return buildResult(parseInt(m[3], 10), parseInt(m[2], 10), parseInt(m[1], 10), 'manual');
-    }
+    if (m) return buildResult(parseInt(m[3], 10), parseInt(m[2], 10), parseInt(m[1], 10), 'manual');
 
-    // 2. MM/YYYY or MM-YYYY or MM/YY -> auto last day of month
     m = clean.match(/^(\d{1,2})[\/\-\.](\d{2,4})$/);
     if (m) {
-      const mo = parseInt(m[1], 10);
-      const yr = parseInt(m[2], 10);
-      const res = buildResult(yr, mo, 0, 'manual_my');
+      const res = buildResult(parseInt(m[2], 10), parseInt(m[1], 10), 0, 'manual_my');
       if (res) res.autoEndOfMonth = true;
       return res;
     }
 
-    // 3. Digits-only shortcuts: 8 digits DDMMYYYY, 6 digits MMYYYY
     const digits = clean.replace(/\D/g, '');
     if (digits.length === 8) {
-      return buildResult(
-        parseInt(digits.slice(4, 8), 10),
-        parseInt(digits.slice(2, 4), 10),
-        parseInt(digits.slice(0, 2), 10),
-        'manual'
-      );
+      return buildResult(parseInt(digits.slice(4, 8), 10), parseInt(digits.slice(2, 4), 10), parseInt(digits.slice(0, 2), 10), 'manual');
     }
     if (digits.length === 6) {
-      const mo = parseInt(digits.slice(0, 2), 10);
-      const yr = parseInt(digits.slice(2, 6), 10);
-      const res = buildResult(yr, mo, 0, 'manual_my');
+      const res = buildResult(parseInt(digits.slice(2, 6), 10), parseInt(digits.slice(0, 2), 10), 0, 'manual_my');
       if (res) res.autoEndOfMonth = true;
       return res;
     }
-
     return null;
   }
 
-  /**
-   * Auto-formats typing into DD/MM/YYYY or MM/YYYY smoothly.
-   */
   function autoFormatDateInput(value, prevValue) {
     const en = toEnDigits(value).replace(/[^\d\/\-]/g, '');
-    // Allow user to backspace freely
     if (prevValue && en.length < prevValue.length) return en;
-    // If user typed their own separator, respect it
     if (en.includes('/') || en.includes('-')) return en.slice(0, 10);
 
     const d = en.replace(/\D/g, '').slice(0, 8);
     if (d.length <= 2) return d;
-    if (d.length <= 4) {
-      // Could be MMYYYY (e.g. 0620 -> 06/20) or DDMM (e.g. 3006 -> 30/06)
-      return d.slice(0, 2) + '/' + d.slice(2);
-    }
-    if (d.length === 6 && (d.slice(2, 4) === '20')) {
-      // MMYYYY e.g. 062027 -> 06/2027
-      return d.slice(0, 2) + '/' + d.slice(2, 6);
-    }
+    if (d.length <= 4) return d.slice(0, 2) + '/' + d.slice(2);
+    if (d.length === 6 && d.slice(2, 4) === '20') return d.slice(0, 2) + '/' + d.slice(2, 6);
     return d.slice(0, 2) + '/' + d.slice(2, 4) + '/' + d.slice(4);
+  }
+
+  // ===== STRICT PDF SUPPLY ORDER MATCHER (SHEET-ONLY, DOSAGE-AWARE) =====
+  function normalizeDrugText(str) {
+    return toEnDigits(String(str || ''))
+      .toLowerCase()
+      .replace(/\b(tablets?|tabs?)\b/g, 'tab')
+      .replace(/\b(capsules?|caps?)\b/g, 'cap')
+      .replace(/\b(ampoules?|amps?)\b/g, 'amp')
+      .replace(/\b(injections?|inj)\b/g, 'inj')
+      .replace(/\b(syringes?|syr)\b/g, 'syr')
+      .replace(/\b(vials?)\b/g, 'vial')
+      .replace(/\b(gm|grams?)\b/g, 'g')
+      .replace(/(\d)\s+(mg|mcg|g|ml|iu|%)\b/g, '$1$2')
+      .replace(/[^a-z0-9\u0600-\u06FF\.\/%]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractStrengthTokens(norm) {
+    const matches = norm.match(/\b\d+(?:\.\d+)?(?:mg|mcg|g|ml|iu|%)(?:\/\d*(?:\.\d+)?(?:ml|g))?|\b\d+(?:\.\d+)?\b/g) || [];
+    // Ignore 4-digit years (2020-2040) and long batch/item codes (>5 digits)
+    return matches.filter(t => !/^20[2-4]\d$/.test(t) && !/^\d{5,}$/.test(t));
+  }
+
+  function extractDrugWordTokens(norm) {
+    const stop = new Set(['tab', 'cap', 'amp', 'inj', 'syr', 'vial', 'sol', 'solution', 'iv', 'im', 'sc', 'po', 'hcl', 'sodium', 'sulphate', 'sulfate', 'pre', 'filled', 'for', 'with', 'in', 'of', 'the', 'and', 'mg', 'ml', 'g', 'mcg', 'exp', 'mfg', 'lot', 'batch', 'qty']);
+    return norm
+      .split(' ')
+      .filter(w => w.length >= 3 && !/^\d/.test(w) && !stop.has(w));
+  }
+
+  /**
+   * Matches PDF text lines STRICTLY against existing medications in the Google Sheet.
+   * Never creates or suggests outside items; enforces strength compatibility & optional deptFilter.
+   */
+  function matchPDFRowsToSheet(pdfLines, sheetMeds, deptFilter) {
+    const pool = (sheetMeds || []).filter(m => !deptFilter || deptFilter === 'ALL' || m.dept === deptFilter);
+    const preparedPool = pool.map(m => {
+      const norm = normalizeDrugText(m.name);
+      return {
+        med: m,
+        norm,
+        words: extractDrugWordTokens(norm),
+        strengths: extractStrengthTokens(norm)
+      };
+    });
+
+    const matched = [];
+    const duplicates = [];
+    let ignoredOutside = 0;
+    const seenPairs = new Set();
+
+    (pdfLines || []).forEach(rawLine => {
+      const line = String(rawLine || '').trim();
+      if (line.length < 6) return;
+
+      const exp = parseOCRExpiry(line);
+      if (!exp) return;
+
+      // Remove dates from line before matching drug name
+      const lineNoDates = line
+        .replace(/\b\d{1,2}[\/\-\.]\d{1,2}[\/\-\.](?:20\d{2}|\d{2})\b/g, ' ')
+        .replace(/\b20\d{2}[\/\-\.]\d{1,2}[\/\-\.]\d{1,2}\b/g, ' ')
+        .replace(/\b(?:0?[1-9]|1[0-2])[\/\-\.](?:20\d{2}|\d{2})\b/g, ' ');
+
+      const normLine = normalizeDrugText(lineNoDates);
+      if (normLine.length < 3) return;
+
+      const lineStrengths = extractStrengthTokens(normLine);
+
+      let best = null;
+      let bestScore = 0;
+
+      for (let i = 0; i < preparedPool.length; i++) {
+        const entry = preparedPool[i];
+        if (!entry.words.length) continue;
+
+        let score = 0;
+        // Exact normalized containment of full sheet drug name
+        if (normLine.includes(entry.norm)) {
+          score = 120 + entry.norm.length;
+        } else {
+          // Check primary drug name words (first significant word must match!)
+          const primaryWord = entry.words[0];
+          const primaryFound = normLine.includes(primaryWord) ||
+            (primaryWord.length >= 6 && normLine.includes(primaryWord.slice(0, -1)));
+          if (!primaryFound) continue;
+
+          let matchedWords = 0;
+          entry.words.forEach(w => {
+            if (normLine.includes(w) || (w.length >= 6 && normLine.includes(w.slice(0, -1)))) {
+              matchedWords++;
+            }
+          });
+          const wordRatio = matchedWords / entry.words.length;
+          if (wordRatio < 0.65) continue;
+
+          // Dosage/strength safety check: if sheet drug specifies a strength (e.g. 500mg or 20mg),
+          // and PDF line also has strengths, at least one strength MUST match (prevents 500mg matching 100mg!)
+          if (entry.strengths.length > 0) {
+            const matchedStrengths = entry.strengths.filter(st =>
+              normLine.includes(st) || lineStrengths.includes(st)
+            );
+            if (matchedStrengths.length === 0) {
+              continue; // Reject wrong strength!
+            }
+            score += matchedStrengths.length * 35;
+          }
+
+          score += Math.round(wordRatio * 60) + matchedWords * 10;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          best = entry.med;
+        }
+      }
+
+      if (!best || bestScore < 65) {
+        ignoredOutside++;
+        return;
+      }
+
+      const pairKey = `${best.id}::${exp.dateStr}`;
+      if (seenPairs.has(pairKey)) return;
+      seenPairs.add(pairKey);
+
+      const alreadyInSheet = (best.dates || []).some(d => d.dateStr === exp.dateStr);
+      if (alreadyInSheet) {
+        duplicates.push({ med: best, expiry: exp, sourceLine: line });
+      } else {
+        matched.push({ med: best, expiry: exp, sourceLine: line, selected: true });
+      }
+    });
+
+    return { matched, duplicates, ignoredOutside };
   }
 
   global.ExpiryParser = {
     toEnDigits,
+    parseGS1Barcode,
     parseGS1Expiry,
     parseOCRExpiry,
     parseManualDate,
-    autoFormatDateInput
+    autoFormatDateInput,
+    matchPDFRowsToSheet
   };
 })(typeof window !== 'undefined' ? window : globalThis);

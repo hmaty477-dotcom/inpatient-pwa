@@ -2,7 +2,6 @@
   'use strict';
 
   const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyK5oW0gVebU8b0DE3jqJaknrg7_sMOAYpQpFgmrEPYpStwyVtkFza6W4R8oQKn_lkQ/exec';
-
   const LS_EMAIL = 'inpatient_pharm_email';
   const LS_NAME = 'inpatient_pharm_name';
 
@@ -12,6 +11,7 @@
     userName: localStorage.getItem(LS_NAME) || '',
     departments: [],
     meds: [],
+    gtinMap: {},
     activeDept: 'ALL',
     activeFilter: 'all',
     search: '',
@@ -21,19 +21,28 @@
     scanTarget: 'main',
     prevDateVal: '',
     prevNewMedDateVal: '',
-    html5Qr: null
+    prevGtinDateVal: '',
+    html5Qr: null,
+    // PDF import state
+    pdfRawLines: [],
+    pdfMatchResult: null,
+    // GTIN modal state
+    activeGtin: null,
+    activeGtinMed: null,
+    activeGtinExpiry: null
   };
 
   const $ = id => document.getElementById(id);
 
-  // Register Service Worker for PWA
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').then(reg => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
     });
   }
 
-  function showToast(msg, duration = 2800) {
+  function showToast(msg, duration = 2900) {
     const t = $('toast');
     t.textContent = msg;
     t.classList.remove('hidden');
@@ -59,7 +68,7 @@
     try {
       data = JSON.parse(text);
     } catch (e) {
-      throw new Error('استجابة غير متوقعة من الخادم. تأكد من الاتصال بالإنترنت.');
+      throw new Error('استجابة غير متوقعة من الخادم. تأكد من تحديث نشر السكربت v2.');
     }
     if (!data.ok) {
       if (data.unauthorized) logout();
@@ -68,14 +77,329 @@
     return data;
   }
 
-  // ===== PWA CAMERA SCANNER (html5-qrcode) =====
+  // ===== PDF SUPPLY ORDER IMPORT (PDF.js + OCR fallback + Strict Sheet Matcher) =====
+  async function handlePdfFileSelected(file) {
+    if (!file) return;
+    if (typeof pdfjsLib === 'undefined') {
+      showToast('جاري تحميل محرك قراءة الـ PDF... حاول بعد ثانيتين.');
+      return;
+    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    setBusy(true, 'جاري قراءة ملف الطلبية PDF...');
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuf }).promise;
+      const allLines = [];
+
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        $('ocrBusyText').textContent = `جاري قراءة صفحة ${pageNum} من ${pdf.numPages}...`;
+        const page = await pdf.getPage(pageNum);
+        const textContent = await page.getTextContent();
+
+        if (textContent.items && textContent.items.length > 3) {
+          // Group text items by approximate Y coordinate so table rows stay intact
+          const rowsByY = [];
+          textContent.items.forEach(item => {
+            const str = (item.str || '').trim();
+            if (!str) return;
+            const y = item.transform ? item.transform[5] : 0;
+            const x = item.transform ? item.transform[4] : 0;
+            let row = rowsByY.find(r => Math.abs(r.y - y) <= 6);
+            if (!row) {
+              row = { y, cells: [] };
+              rowsByY.push(row);
+            }
+            row.cells.push({ x, str });
+          });
+          rowsByY.sort((a, b) => b.y - a.y);
+          rowsByY.forEach(r => {
+            r.cells.sort((a, b) => a.x - b.x);
+            allLines.push(r.cells.map(c => c.str).join(' '));
+          });
+        } else if (typeof Tesseract !== 'undefined') {
+          // Scanned PDF page fallback via OCR
+          $('ocrBusyText').textContent = `الصفحة ${pageNum} مصوّرة — جاري القراءة بـ OCR...`;
+          const viewport = page.getViewport({ scale: 1.8 });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          const ocr = await Tesseract.recognize(canvas, 'eng');
+          const ocrLines = ((ocr && ocr.data && ocr.data.text) || '').split('\n');
+          ocrLines.forEach(l => { if (l.trim()) allLines.push(l.trim()); });
+        }
+      }
+
+      setBusy(false);
+      state.pdfRawLines = allLines;
+      $('pdfFileName').textContent = file.name;
+
+      // Populate department filter dropdown
+      const sel = $('pdfDeptFilter');
+      sel.innerHTML = `<option value="ALL">كل أقسام الشيت الـ 6 (تلقائي حسب قسم كل دواء)</option>` +
+        state.departments.map(d => `<option value="${d.name}">${d.icon} ${d.label} (${d.name}) فقط</option>`).join('');
+      sel.value = state.activeDept !== 'ALL' ? state.activeDept : 'ALL';
+
+      recomputePdfMatches();
+      $('pdfModal').classList.remove('hidden');
+    } catch (e) {
+      setBusy(false);
+      showToast('تعذر قراءة ملف PDF. تأكد أنه غير محمي بكلمة مرور.', 3600);
+    }
+  }
+
+  function recomputePdfMatches() {
+    const deptFilter = $('pdfDeptFilter').value;
+    const res = window.ExpiryParser.matchPDFRowsToSheet(state.pdfRawLines, state.meds, deptFilter);
+    state.pdfMatchResult = res;
+
+    $('pdfCountMatched').textContent = res.matched.length;
+    $('pdfCountDup').textContent = res.duplicates.length;
+    $('pdfCountIgnored').textContent = res.ignoredOutside;
+
+    const wrap = $('pdfMatchedList');
+    if (!res.matched.length) {
+      wrap.innerHTML = '<div class="loading-empty" style="padding:22px 10px;">لم يتم العثور على تواريخ جديدة لأدوية مطابقة في هذا القسم.<br><small>يمكنك تغيير فلتر القسم أعلاه أو التأكد من وجود تواريخ في ملف الـ PDF.</small></div>';
+      $('btnConfirmPdfImport').disabled = true;
+      $('btnConfirmPdfImport').textContent = 'لا توجد أصناف جديدة للإضافة';
+      return;
+    }
+
+    wrap.innerHTML = res.matched.map((item, idx) => `
+      <div class="pdf-match-card">
+        <div class="pdf-match-top">
+          <input type="checkbox" class="pdf-match-check" data-pdf-idx="${idx}" ${item.selected ? 'checked' : ''} />
+          <div style="flex:1;">
+            <div style="font-size:14px;font-weight:800;direction:ltr;text-align:right;color:#0F172A;">${escapeHtml(item.med.name)}</div>
+            <div style="margin-top:3px;">
+              <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
+            </div>
+          </div>
+        </div>
+        <div class="pdf-date-edit">
+          <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
+          <input type="text" inputmode="tel" data-pdf-date="${idx}" value="${item.expiry.dateStr}" />
+        </div>
+      </div>
+    `).join('');
+
+    wrap.querySelectorAll('[data-pdf-idx]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const i = Number(cb.dataset.pdfIdx);
+        state.pdfMatchResult.matched[i].selected = cb.checked;
+        updatePdfConfirmButton();
+      });
+    });
+
+    wrap.querySelectorAll('[data-pdf-date]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const i = Number(inp.dataset.pdfDate);
+        const formatted = window.ExpiryParser.autoFormatDateInput(inp.value, inp._prev || '');
+        inp.value = formatted;
+        inp._prev = formatted;
+        const parsed = window.ExpiryParser.parseManualDate(formatted);
+        if (parsed && parsed.valid) {
+          state.pdfMatchResult.matched[i].expiry = parsed;
+          inp.style.borderColor = '#10B981';
+        } else {
+          inp.style.borderColor = '#DC2626';
+        }
+      });
+    });
+
+    updatePdfConfirmButton();
+  }
+
+  function updatePdfConfirmButton() {
+    const selected = (state.pdfMatchResult && state.pdfMatchResult.matched || []).filter(x => x.selected);
+    const btn = $('btnConfirmPdfImport');
+    btn.disabled = selected.length === 0;
+    btn.textContent = selected.length
+      ? `⚡ اعتماد وإضافة الكل للشيت (${selected.length} دواء)`
+      : 'اختر دواءً واحداً على الأقل';
+  }
+
+  async function confirmPdfImport() {
+    const selected = (state.pdfMatchResult && state.pdfMatchResult.matched || []).filter(x => x.selected);
+    if (!selected.length) return;
+
+    const payloadItems = [];
+    for (const item of selected) {
+      const parsed = window.ExpiryParser.parseManualDate(item.expiry.dateStr);
+      if (!parsed || !parsed.valid) {
+        showToast(`تاريخ غير صحيح للدواء ${item.med.name}`);
+        return;
+      }
+      payloadItems.push({
+        dept: item.med.dept,
+        row: item.med.row,
+        name: item.med.name,
+        dateStr: parsed.dateStr
+      });
+    }
+
+    const btn = $('btnConfirmPdfImport');
+    btn.disabled = true;
+    btn.textContent = 'جاري الحفظ في الشيت...';
+    try {
+      const res = await apiCall({ action: 'batchAddExpiry', items: payloadItems });
+      $('pdfModal').classList.add('hidden');
+      showToast(`✅ ${res.message}`, 3600);
+      await loadMedications(true);
+    } catch (e) {
+      showToast('❌ ' + e.message, 3800);
+    } finally {
+      btn.disabled = false;
+      updatePdfConfirmButton();
+    }
+  }
+
+  // ===== BARCODE GTIN AUTO-RECOGNITION & CONFIRMATION =====
+  function handleBarcodeWithGtin(rawValue) {
+    const parsed = window.ExpiryParser.parseGS1Barcode(rawValue);
+    const gtin = parsed.gtin;
+    const expiry = parsed.expiry || window.ExpiryParser.parseOCRExpiry(rawValue);
+
+    // If inside a specific medication modal or Add Med modal, just fill the date directly
+    if (state.scanTarget === 'modal' || state.scanTarget === 'newMed') {
+      if (expiry) {
+        applyDetectedExpiry(expiry, 'باركود GS1');
+      } else {
+        showToast('الباركود الممسوح لا يحتوي على تاريخ انتهاء.');
+      }
+      return;
+    }
+
+    // Main screen scan: check GTIN dictionary first!
+    if (gtin) {
+      state.activeGtin = gtin;
+      state.activeGtinExpiry = expiry;
+      const mapped = state.gtinMap[gtin];
+      if (mapped) {
+        const med = state.meds.find(m => m.dept === mapped.dept && m.name.toLowerCase() === mapped.name.toLowerCase());
+        if (med) {
+          openGtinConfirmModal(med, expiry);
+          return;
+        }
+      }
+      // First time scanning this GTIN -> offer 1-time quick link to a sheet medication
+      openGtinLinkModal(gtin, expiry);
+      return;
+    }
+
+    // No GTIN found — fallback to expiry banner or search
+    if (expiry) {
+      applyDetectedExpiry(expiry, 'باركود');
+    } else {
+      $('searchInput').value = rawValue;
+      state.search = rawValue;
+      $('btnClearSearch').classList.remove('hidden');
+      renderMedList();
+      showToast('تمت قراءة الباركود — جاري البحث...');
+    }
+  }
+
+  function openGtinConfirmModal(med, expiry) {
+    state.activeGtinMed = med;
+    $('gtinModalTitle').textContent = '✅ تأكيد الدواء قبل الحفظ';
+    $('gtinConfirmView').classList.remove('hidden');
+    $('gtinLinkView').classList.add('hidden');
+
+    $('gtinMedName').textContent = med.name;
+    $('gtinMedDept').textContent = `${med.deptIcon} ${med.deptLabel} (${med.dept})`;
+    $('gtinDateInput').value = expiry ? expiry.dateStr : '';
+    state.prevGtinDateVal = $('gtinDateInput').value;
+    updateDatePreview('gtinDateInput', 'gtinDatePreview');
+    $('gtinModal').classList.remove('hidden');
+  }
+
+  function openGtinLinkModal(gtin, expiry) {
+    $('gtinModalTitle').textContent = '🔗 ربط باركود العلبة بدواء من الشيت';
+    $('gtinConfirmView').classList.add('hidden');
+    $('gtinLinkView').classList.remove('hidden');
+    $('gtinCodeLabel').textContent = gtin;
+
+    const notice = $('gtinLinkDateNotice');
+    if (expiry) {
+      notice.textContent = `📅 التاريخ المستخرج من العلبة: ${expiry.dateStr}`;
+      notice.classList.remove('hidden');
+    } else {
+      notice.classList.add('hidden');
+    }
+
+    $('gtinSearchMed').value = '';
+    renderGtinLinkCandidates('');
+    $('gtinModal').classList.remove('hidden');
+  }
+
+  function renderGtinLinkCandidates(query) {
+    const q = (query || '').trim().toLowerCase();
+    const list = state.meds.filter(m => !q || m.name.toLowerCase().includes(q) || m.dept.toLowerCase().includes(q)).slice(0, 30);
+    const wrap = $('gtinLinkList');
+    if (!list.length) {
+      wrap.innerHTML = '<div class="loading-empty" style="padding:18px;">لا توجد أدوية مطابقة في الشيت.</div>';
+      return;
+    }
+    wrap.innerHTML = list.map(m => `
+      <div class="link-med-item" data-link-id="${escapeHtml(m.id)}">
+        <div style="font-size:13.5px;font-weight:800;direction:ltr;text-align:left;">${escapeHtml(m.name)}</div>
+        <span class="dept-badge">${m.deptIcon} ${escapeHtml(m.deptLabel)}</span>
+      </div>
+    `).join('');
+
+    wrap.querySelectorAll('[data-link-id]').forEach(el => {
+      el.addEventListener('click', async () => {
+        const med = state.meds.find(x => x.id === el.dataset.linkId);
+        if (!med) return;
+        setBusy(true, 'جاري ربط الباركود بالدواء العلمي...');
+        try {
+          await apiCall({ action: 'linkGtin', gtin: state.activeGtin, name: med.name, dept: med.dept });
+          state.gtinMap[state.activeGtin] = { name: med.name, dept: med.dept };
+          setBusy(false);
+          showToast(`🔗 تم ربط الباركود بـ ${med.name}`);
+          openGtinConfirmModal(med, state.activeGtinExpiry);
+        } catch (e) {
+          setBusy(false);
+          showToast('❌ ' + e.message, 3400);
+        }
+      });
+    });
+  }
+
+  async function confirmGtinSave() {
+    if (!state.activeGtinMed) return;
+    const parsed = window.ExpiryParser.parseManualDate($('gtinDateInput').value);
+    if (!parsed || !parsed.valid) {
+      showToast('يرجى إدخال أو التحقق من تاريخ الصلاحية (مثال: 30/06/2027)');
+      return;
+    }
+    const btn = $('btnGtinConfirmSave');
+    btn.disabled = true;
+    try {
+      await apiCall({
+        action: 'addExpiry',
+        dept: state.activeGtinMed.dept,
+        row: state.activeGtinMed.row,
+        dateStr: parsed.dateStr
+      });
+      $('gtinModal').classList.add('hidden');
+      showToast(`✅ تم حفظ ${parsed.dateStr} لـ ${state.activeGtinMed.name}`);
+      await loadMedications(true);
+    } catch (e) {
+      showToast('❌ ' + e.message, 3500);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ===== CAMERA SCANNER (html5-qrcode) =====
   async function openCameraScanner(target) {
     state.scanTarget = target;
     if (typeof Html5Qrcode === 'undefined') {
       showToast('جاري تحميل مكتبة الكاميرا... حاول بعد ثانية.');
       return;
     }
-
     $('pwaScannerOverlay').classList.remove('hidden');
     try {
       const formats = (typeof Html5QrcodeSupportedFormats !== 'undefined') ? [
@@ -96,28 +420,25 @@
         { fps: 12, qrbox: { width: 250, height: 250 } },
         decodedText => {
           closeCameraScanner();
-          handleScanResult(decodedText);
+          handleBarcodeWithGtin(decodedText);
         },
         () => {}
       );
     } catch (e) {
       closeCameraScanner();
-      showToast('تعذر فتح الكاميرا — تأكد من السماح بصلاحية الكاميرا في سفاري، أو استخدم "صورة من الاستديو".', 3600);
+      showToast('تعذر فتح الكاميرا — تأكد من صلاحية الكاميرا في سفاري، أو استخدم "صورة من الاستديو".', 3600);
     }
   }
 
   async function closeCameraScanner() {
     $('pwaScannerOverlay').classList.add('hidden');
     if (state.html5Qr) {
-      try {
-        await state.html5Qr.stop();
-        state.html5Qr.clear();
-      } catch (_) {}
+      try { await state.html5Qr.stop(); state.html5Qr.clear(); } catch (_) {}
       state.html5Qr = null;
     }
   }
 
-  // ===== PWA GALLERY IMAGE UPLOAD (Barcode + Tesseract.js OCR) =====
+  // ===== GALLERY IMAGE UPLOAD (Barcode + Tesseract.js OCR) =====
   function openGalleryPicker(target) {
     state.scanTarget = target;
     const input = $('galleryFileInput');
@@ -142,14 +463,10 @@
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
         resolve(canvas);
       };
-      img.onerror = err => {
-        URL.revokeObjectURL(url);
-        reject(err);
-      };
+      img.onerror = err => { URL.revokeObjectURL(url); reject(err); };
       img.src = url;
     });
   }
@@ -157,31 +474,23 @@
   async function handleGalleryFileSelected(file) {
     if (!file) return;
     setBusy(true, 'جاري فحص الباركود في الصورة...');
-
     try {
-      // 1. Try Barcode detection on image file first
       if (typeof Html5Qrcode !== 'undefined') {
         try {
           const scanner = new Html5Qrcode('fileQrHelper');
           const decoded = await scanner.scanFile(file, false);
           scanner.clear();
           if (decoded) {
-            const gs1 = window.ExpiryParser.parseGS1Expiry(decoded);
-            if (gs1) {
-              setBusy(false);
-              applyDetectedExpiry(gs1, 'باركود الصورة');
-              return;
-            }
+            setBusy(false);
+            handleBarcodeWithGtin(decoded);
+            return;
           }
-        } catch (_) {
-          // No barcode found in photo — fall through to OCR
-        }
+        } catch (_) {}
       }
 
-      // 2. Run Tesseract.js OCR on downscaled canvas
       if (typeof Tesseract === 'undefined') {
         setBusy(false);
-        showToast('تعذر تحميل محرك قراءة النصوص. تأكد من الاتصال بالإنترنت وحاول مجدداً.');
+        showToast('تعذر تحميل محرك قراءة النصوص. تأكد من الاتصال بالإنترنت.');
         return;
       }
 
@@ -197,17 +506,15 @@
 
       const ocrText = (result && result.data && result.data.text) ? result.data.text : '';
       setBusy(false);
-
       const parsed = window.ExpiryParser.parseOCRExpiry(ocrText);
       if (parsed) {
         applyDetectedExpiry(parsed, 'قراءة الصورة');
         return;
       }
-
-      showToast('لم يتم العثور على تاريخ انتهاء واضح في الصورة. جرّب صورة أقرب أو أدخله بالأرقام.', 3600);
+      showToast('لم يتم العثور على تاريخ انتهاء واضح في الصورة.', 3600);
     } catch (e) {
       setBusy(false);
-      showToast('تعذر تحليل الصورة. جرّب صورة أخرى.');
+      showToast('تعذر تحليل الصورة.');
     }
   }
 
@@ -230,29 +537,6 @@
       showToast(`📅 تم التقاط التاريخ (${parsed.dateStr}) — افتح الدواء لإضافته بضغطة واحدة`, 3500);
     }
     return true;
-  }
-
-  function handleScanResult(rawValue) {
-    if (!rawValue) return;
-    const gs1 = window.ExpiryParser.parseGS1Expiry(rawValue);
-    if (gs1) {
-      applyDetectedExpiry(gs1, 'باركود GS1');
-      return;
-    }
-    const ocrFallback = window.ExpiryParser.parseOCRExpiry(rawValue);
-    if (ocrFallback) {
-      applyDetectedExpiry(ocrFallback, 'باركود');
-      return;
-    }
-    if (state.scanTarget === 'main') {
-      $('searchInput').value = rawValue;
-      state.search = rawValue;
-      $('btnClearSearch').classList.remove('hidden');
-      renderMedList();
-      showToast('تمت قراءة الباركود (لا يحتوي على تاريخ انتهاء) — جاري البحث...');
-    } else {
-      showToast('الباركود الممسوح لا يحتوي على تاريخ انتهاء — استخدم "صورة من الاستديو" أو الإدخال السريع.', 3600);
-    }
   }
 
   function updateScannedBanner() {
@@ -327,6 +611,7 @@
       const res = await apiCall({ action: 'getAll' });
       state.departments = res.departments || [];
       state.meds = res.medications || [];
+      state.gtinMap = res.gtinMap || {};
       renderKPIs();
       renderDeptChips();
       renderMedList();
@@ -443,7 +728,7 @@
     wrap.appendChild(frag);
   }
 
-  // ===== MODALS =====
+  // ===== MEDICATION DETAILS & DELETE =====
   function openMedModal(med) {
     state.currentMed = med;
     state.editingOldDate = null;
@@ -590,6 +875,32 @@
     }
   }
 
+  async function confirmDeleteMedication() {
+    if (!state.currentMed) return;
+    const med = state.currentMed;
+    if (!confirm(`⚠️ هل أنت متأكد من حذف الدواء "${med.name}" نهائياً من قسم ${med.deptLabel}؟`)) return;
+    if (!confirm(`تأكيد أخير: سيتم حذف الدواء "${med.name}" وجميع تواريخه من الشيت. متابعة؟`)) return;
+
+    const btn = $('btnDeleteMedication');
+    btn.disabled = true;
+    try {
+      await apiCall({
+        action: 'deleteMedication',
+        dept: med.dept,
+        row: med.row,
+        name: med.name
+      });
+      $('medModal').classList.add('hidden');
+      state.currentMed = null;
+      showToast(`🗑️ تم حذف الدواء (${med.name}) بنجاح`);
+      await loadMedications(true);
+    } catch (e) {
+      showToast('❌ ' + e.message, 3600);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function openAddMedModal() {
     const sel = $('newMedDept');
     sel.innerHTML = state.departments.map(d => `<option value="${d.name}">${d.icon} ${d.label} (${d.name})</option>`).join('');
@@ -606,10 +917,7 @@
     const name = $('newMedName').value.trim();
     const rawDate = $('newMedDate').value.trim();
 
-    if (!name) {
-      showToast('يرجى إدخال اسم الدواء');
-      return;
-    }
+    if (!name) { showToast('يرجى إدخال اسم الدواء'); return; }
 
     let dateStr = '';
     if (rawDate) {
@@ -638,9 +946,7 @@
   }
 
   function closeAllModals() {
-    $('medModal').classList.add('hidden');
-    $('addMedModal').classList.add('hidden');
-    $('settingsModal').classList.add('hidden');
+    ['medModal', 'addMedModal', 'settingsModal', 'pdfModal', 'gtinModal'].forEach(id => $(id).classList.add('hidden'));
     state.currentMed = null;
   }
 
@@ -655,11 +961,7 @@
     $('btnLogin').addEventListener('click', handleLogin);
     $('emailInput').addEventListener('keydown', e => { if (e.key === 'Enter') handleLogin(); });
 
-    $('btnRefresh').addEventListener('click', () => {
-      showToast('جاري التحديث...');
-      loadMedications(true);
-    });
-
+    $('btnRefresh').addEventListener('click', () => { showToast('جاري التحديث...'); loadMedications(true); });
     $('btnSettings').addEventListener('click', () => {
       $('setUserName').textContent = state.userName || '-';
       $('setUserEmail').textContent = state.email || '-';
@@ -668,10 +970,7 @@
     $('btnCloseSettings').addEventListener('click', () => $('settingsModal').classList.add('hidden'));
     $('btnLogout').addEventListener('click', logout);
 
-    $('btnClearScanned').addEventListener('click', () => {
-      state.scannedDate = null;
-      updateScannedBanner();
-    });
+    $('btnClearScanned').addEventListener('click', () => { state.scannedDate = null; updateScannedBanner(); });
 
     $('searchInput').addEventListener('input', e => {
       state.search = e.target.value;
@@ -679,8 +978,7 @@
       renderMedList();
     });
     $('btnClearSearch').addEventListener('click', () => {
-      $('searchInput').value = '';
-      state.search = '';
+      $('searchInput').value = ''; state.search = '';
       $('btnClearSearch').classList.add('hidden');
       renderMedList();
     });
@@ -694,7 +992,33 @@
       });
     });
 
-    // Camera & Gallery buttons
+    // PDF Import
+    $('btnImportPDF').addEventListener('click', () => {
+      const inp = $('pdfFileInput');
+      inp.value = '';
+      inp.click();
+    });
+    $('pdfFileInput').addEventListener('change', e => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handlePdfFileSelected(f);
+    });
+    $('pdfDeptFilter').addEventListener('change', recomputePdfMatches);
+    $('btnClosePdfModal').addEventListener('click', () => $('pdfModal').classList.add('hidden'));
+    $('btnConfirmPdfImport').addEventListener('click', confirmPdfImport);
+
+    // GTIN Modal
+    $('btnCloseGtinModal').addEventListener('click', () => $('gtinModal').classList.add('hidden'));
+    $('gtinDateInput').addEventListener('input', e => {
+      const formatted = window.ExpiryParser.autoFormatDateInput(e.target.value, state.prevGtinDateVal);
+      e.target.value = formatted;
+      state.prevGtinDateVal = formatted;
+      updateDatePreview('gtinDateInput', 'gtinDatePreview');
+    });
+    $('btnGtinConfirmSave').addEventListener('click', confirmGtinSave);
+    $('btnGtinSwitchLink').addEventListener('click', () => openGtinLinkModal(state.activeGtin, state.activeGtinExpiry));
+    $('gtinSearchMed').addEventListener('input', e => renderGtinLinkCandidates(e.target.value));
+
+    // Camera & Gallery
     $('btnMainScan').addEventListener('click', () => openCameraScanner('main'));
     $('btnMainGallery').addEventListener('click', () => openGalleryPicker('main'));
     $('btnModalScan').addEventListener('click', () => openCameraScanner('modal'));
@@ -702,20 +1026,14 @@
     $('btnNewMedScan').addEventListener('click', () => openCameraScanner('newMed'));
     $('btnNewMedGallery').addEventListener('click', () => openGalleryPicker('newMed'));
     $('btnClosePwaScanner').addEventListener('click', closeCameraScanner);
-
     $('galleryFileInput').addEventListener('change', e => {
       const f = e.target.files && e.target.files[0];
       if (f) handleGalleryFileSelected(f);
     });
 
     // Med Modal
-    $('btnCloseMedModal').addEventListener('click', () => {
-      $('medModal').classList.add('hidden');
-      state.currentMed = null;
-    });
-    $('btnQuickAttachScanned').addEventListener('click', () => {
-      if (state.scannedDate) saveExpiryDate(state.scannedDate.dateStr);
-    });
+    $('btnCloseMedModal').addEventListener('click', () => { $('medModal').classList.add('hidden'); state.currentMed = null; });
+    $('btnQuickAttachScanned').addEventListener('click', () => { if (state.scannedDate) saveExpiryDate(state.scannedDate.dateStr); });
     $('manualDateInput').addEventListener('input', e => {
       const formatted = window.ExpiryParser.autoFormatDateInput(e.target.value, state.prevDateVal);
       e.target.value = formatted;
@@ -724,6 +1042,7 @@
     });
     $('btnSaveDate').addEventListener('click', () => saveExpiryDate());
     $('btnCancelEdit').addEventListener('click', resetDateForm);
+    $('btnDeleteMedication').addEventListener('click', confirmDeleteMedication);
 
     // Add Med Modal
     $('btnOpenAddMed').addEventListener('click', openAddMedModal);
@@ -736,16 +1055,11 @@
     });
     $('btnConfirmAddMed').addEventListener('click', handleConfirmAddMed);
 
-    ['medModal', 'addMedModal', 'settingsModal'].forEach(id => {
-      $(id).addEventListener('click', e => {
-        if (e.target === $(id)) $(id).classList.add('hidden');
-      });
+    ['medModal', 'addMedModal', 'settingsModal', 'pdfModal', 'gtinModal'].forEach(id => {
+      $(id).addEventListener('click', e => { if (e.target === $(id)) $(id).classList.add('hidden'); });
     });
 
-    if (state.email) {
-      showAppScreen();
-    } else {
-      showLoginScreen();
-    }
+    if (state.email) showAppScreen();
+    else showLoginScreen();
   });
 })();

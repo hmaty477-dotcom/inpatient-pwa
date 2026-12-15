@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>الصيدلية الداخلية</title>
 
-  <!-- PWA & iOS Safari Fullscreen Support -->
   <link rel="manifest" href="manifest.json" />
   <meta name="theme-color" content="#0F172A" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -13,9 +12,10 @@
   <meta name="apple-mobile-web-app-title" content="الصيدلية الداخلية" />
   <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png" />
 
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=2" />
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
 <body>
 
@@ -24,7 +24,7 @@
     <div class="login-card">
       <div class="login-logo">🏥</div>
       <h1 class="login-title">الصيدلية الداخلية</h1>
-      <p class="login-sub">نظام متابعة الصلاحيات ومسح الباركود</p>
+      <p class="login-sub">نظام متابعة الصلاحيات والطلبيات والباركود</p>
 
       <div style="margin-bottom: 16px;">
         <label class="field-label" for="emailInput">البريد الإلكتروني للموظف</label>
@@ -51,7 +51,6 @@
       </div>
     </header>
 
-    <!-- Sticky Scanned Expiry Banner -->
     <div id="scannedBanner" class="scanned-banner hidden">
       <div>
         <div>📅 تاريخ انتهاء ممسوح جاهز للإضافة:</div>
@@ -66,6 +65,9 @@
         <input id="searchInput" type="text" placeholder="ابحث باسم الدواء..." autocomplete="off" />
         <button type="button" id="btnClearSearch" class="search-clear hidden">✕</button>
       </div>
+
+      <!-- NEW: PDF Supply Order Import Hero Button -->
+      <button type="button" class="pdf-hero-btn" id="btnImportPDF">📄 استيراد ملف الطلبية (PDF)</button>
 
       <div class="scan-row">
         <button type="button" class="scan-btn" id="btnMainScan">📷 مسح باركود</button>
@@ -134,6 +136,79 @@
           <button type="button" class="btn btn-outline hidden" id="btnCancelEdit" style="min-width:90px;">إلغاء</button>
         </div>
       </div>
+
+      <!-- NEW: Safe Delete Medication Button -->
+      <div style="border-top:1px dashed #CBD5E1;margin-top:16px;padding-top:12px;">
+        <button type="button" class="btn btn-danger" id="btnDeleteMedication" style="width:100%;">🗑️ حذف الدواء نهائياً من القسم</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== PDF SUPPLY ORDER REVIEW MODAL ===== -->
+  <div id="pdfModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div>
+          <h2 class="modal-title">📄 مراجعة ملف الطلبية PDF</h2>
+          <div id="pdfFileName" style="font-size:12px;color:#475569;direction:ltr;text-align:right;"></div>
+        </div>
+        <button type="button" class="modal-close" id="btnClosePdfModal">✕</button>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <label class="field-label" for="pdfDeptFilter">تصفية المطابقة حسب القسم (صارم على قائمة الشيت):</label>
+        <select id="pdfDeptFilter" class="input"></select>
+      </div>
+
+      <div class="pdf-summary-grid">
+        <div class="pdf-sum-card pdf-sum-ok">متطابق وجاهز<div id="pdfCountMatched" style="font-size:17px;">0</div></div>
+        <div class="pdf-sum-card pdf-sum-dup">مكرر (متجاهل)<div id="pdfCountDup" style="font-size:17px;">0</div></div>
+        <div class="pdf-sum-card pdf-sum-ign">خارج الشيت (متجاهل)<div id="pdfCountIgnored" style="font-size:17px;">0</div></div>
+      </div>
+
+      <div id="pdfMatchedList" style="max-height:44vh;overflow-y:auto;margin-bottom:12px;"></div>
+
+      <button type="button" class="btn btn-primary" id="btnConfirmPdfImport">⚡ اعتماد وإضافة الكل للشيت</button>
+    </div>
+  </div>
+
+  <!-- ===== BARCODE RECOGNITION & CONFIRMATION MODAL ===== -->
+  <div id="gtinModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h2 class="modal-title" id="gtinModalTitle">✅ تأكيد الدواء قبل الحفظ</h2>
+        <button type="button" class="modal-close" id="btnCloseGtinModal">✕</button>
+      </div>
+
+      <!-- Mode A: Already Linked Scientific Name Confirmation -->
+      <div id="gtinConfirmView" class="hidden">
+        <div class="gtin-confirm-box">
+          <div style="font-size:12px;color:#1E3A8A;font-weight:700;margin-bottom:4px;">الاسم العلمي (من الشيت):</div>
+          <div id="gtinMedName" style="font-size:17px;font-weight:800;direction:ltr;text-align:right;color:#0F172A;"></div>
+          <div style="margin-top:8px;">
+            <span id="gtinMedDept" class="dept-badge"></span>
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <label class="field-label" for="gtinDateInput">تاريخ الصلاحية المستخرج (قابل للتعديل يدوياً):</label>
+          <input id="gtinDateInput" type="text" inputmode="tel" class="input input-ltr" placeholder="30/06/2027" autocomplete="off" />
+          <div id="gtinDatePreview" class="date-preview hidden"></div>
+        </div>
+
+        <button type="button" class="btn btn-primary" id="btnGtinConfirmSave" style="margin-bottom:8px;">✅ تأكيد وحفظ التاريخ</button>
+        <button type="button" class="btn btn-outline" id="btnGtinSwitchLink" style="width:100%;">تغيير الدواء المرتبط بهذا الباركود</button>
+      </div>
+
+      <!-- Mode B: First-Time GTIN Linking to Sheet Medication -->
+      <div id="gtinLinkView" class="hidden">
+        <div style="background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;border-radius:12px;padding:10px 12px;font-size:12.5px;margin-bottom:10px;">
+          هذا الباركود يُمسح لأول مرة (<span id="gtinCodeLabel" style="font-family:monospace;"></span>). اختر الدواء العلمي المطابق من الشيت لربطه تلقائياً لكل الموظفين مستقبلاً:
+        </div>
+        <div id="gtinLinkDateNotice" class="date-preview dp-valid hidden" style="margin-bottom:10px;"></div>
+        <input id="gtinSearchMed" type="text" class="input" placeholder="🔍 ابحث باسم الدواء العلمي في الشيت..." autocomplete="off" style="margin-bottom:10px;" />
+        <div id="gtinLinkList" style="max-height:42vh;overflow-y:auto;"></div>
+      </div>
     </div>
   </div>
 
@@ -151,7 +226,7 @@
       </div>
 
       <div style="margin-bottom:12px;">
-        <label class="field-label" for="newMedName">اسم الدواء</label>
+        <label class="field-label" for="newMedName">اسم الدواء العلمي</label>
         <input id="newMedName" type="text" class="input input-ltr" placeholder="Example: Paracetamol 1g Vial" autocomplete="off" />
       </div>
 
@@ -180,6 +255,7 @@
       <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:13px;padding:12px;margin-bottom:14px;font-size:13px;">
         <div><strong>الموظف:</strong> <span id="setUserName"></span></div>
         <div style="margin-top:4px;"><strong>البريد:</strong> <span id="setUserEmail" style="direction:ltr;display:inline-block;"></span></div>
+        <div style="margin-top:4px;"><strong>الإصدار:</strong> PWA v2.0 (طلبية PDF + ربط الباركود + حذف الأدوية)</div>
       </div>
 
       <button type="button" class="btn btn-danger" id="btnLogout" style="width:100%;">تسجيل الخروج</button>
@@ -199,19 +275,19 @@
     <div class="pwa-scanner-hint">وجّه الكاميرا نحو الباركود المربع (DataMatrix) أو الشريطي على علبة الدواء</div>
   </div>
 
-  <!-- ===== OCR BUSY OVERLAY ===== -->
+  <!-- ===== BUSY OVERLAY ===== -->
   <div id="ocrBusyOverlay" class="ocr-busy-overlay hidden">
     <div class="spinner"></div>
-    <div id="ocrBusyText" style="font-size:15px;font-weight:700;">جاري قراءة تاريخ الانتهاء من الصورة...</div>
+    <div id="ocrBusyText" style="font-size:15px;font-weight:700;">جاري المعالجة...</div>
   </div>
 
-  <!-- Hidden Gallery Input & Helper Div -->
   <input id="galleryFileInput" type="file" accept="image/*" class="hidden" />
+  <input id="pdfFileInput" type="file" accept="application/pdf,.pdf" class="hidden" />
   <div id="fileQrHelper" class="hidden"></div>
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="parser.js"></script>
-  <script src="app.js"></script>
+  <script src="parser.js?v=2"></script>
+  <script src="app.js?v=2"></script>
 </body>
 </html>

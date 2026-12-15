@@ -504,3 +504,69 @@ html, body {
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ===== V2 PDF IMPORT & BARCODE CONFIRM ===== */
+.pdf-hero-btn {
+  width: 100%;
+  background: linear-gradient(135deg, #059669 0%, #047857 100%);
+  color: #fff;
+  border: 1.5px solid #34D399;
+  border-radius: 14px;
+  padding: 13px 14px;
+  font-size: 14.5px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  box-shadow: 0 5px 16px rgba(5, 150, 105, 0.28);
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+.pdf-summary-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px;
+  margin-bottom: 12px;
+}
+.pdf-sum-card {
+  border-radius: 11px; padding: 8px 6px; text-align: center;
+  font-size: 12px; font-weight: 800;
+}
+.pdf-sum-ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #A7F3D0; }
+.pdf-sum-dup { background: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; }
+.pdf-sum-ign { background: var(--warn-bg); color: var(--warn); border: 1px solid #FDE68A; }
+
+.pdf-match-card {
+  background: #F8FAFC;
+  border: 1.5px solid #CBD5E1;
+  border-right: 4px solid var(--ok);
+  border-radius: 13px;
+  padding: 10px 11px;
+  margin-bottom: 9px;
+}
+.pdf-match-top {
+  display: flex; align-items: center; gap: 9px;
+}
+.pdf-match-check {
+  width: 20px; height: 20px; accent-color: var(--primary-mid); flex-shrink: 0;
+}
+.pdf-date-edit {
+  margin-top: 8px;
+  display: flex; align-items: center; gap: 8px;
+}
+.pdf-date-edit input {
+  flex: 1; padding: 7px 10px; font-size: 13.5px; border-radius: 9px;
+  border: 1.5px solid #BFDBFE; direction: ltr; text-align: left; font-weight: 700;
+}
+.gtin-confirm-box {
+  background: var(--primary-soft);
+  border: 1.5px solid #93C5FD;
+  border-radius: 15px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+.link-med-item {
+  padding: 10px 12px;
+  background: #F8FAFC;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  margin-bottom: 7px;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.link-med-item:active { background: var(--primary-soft); }
