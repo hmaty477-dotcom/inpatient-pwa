@@ -49,20 +49,17 @@
     let s = toEnDigits(String(raw)).trim();
     const original = s;
 
-    // Strip AIM symbology identifiers like ]d2, ]C1, ]Q3, ]e0
     s = s.replace(/^\][A-Za-z][0-9]/, '');
     s = s.replace(/<GS>|\[GS\]|\\u001d/gi, '\x1d');
 
     let gtin = null;
     let expiry = null;
 
-    // Plain EAN-13 / GTIN-14 / UPC-A / EAN-8
     if (/^\d{8}$|^\d{12,14}$/.test(s)) {
       gtin = s.padStart(14, '0');
       return { gtin, expiry: null, raw: original };
     }
 
-    // Parenthesized GS1 anywhere in text: (01) 06281086001234 (17) 270630
     const pGtin = s.match(/\(01\)\s*(\d{14})/);
     if (pGtin) gtin = pGtin[1];
     const pExp = s.match(/\(17\)\s*(\d{6})/);
@@ -75,7 +72,6 @@
       );
     }
 
-    // Embedded unparenthesized GS1 anywhere in a PDF line: 01 + 14 digits + 17 + YYMMDD
     if (!gtin || !expiry) {
       const embFull = s.match(/(?:^|[^\d])01(\d{14})(?:\x1d|\s)*17(\d{2})(0[1-9]|1[0-2])(00|0[1-9]|[12]\d|3[01])(?=$|[^\d]|10|21)/);
       if (embFull) {
@@ -91,7 +87,6 @@
       }
     }
 
-    // Standard raw GS1 AI walker (when string starts with GS1 data)
     const fixedAIs = {
       '00': 18, '01': 14, '02': 14,
       '11': 6,  '12': 6,  '13': 6, '15': 6, '16': 6, '17': 6,
@@ -180,19 +175,10 @@
     return parseGS1Barcode(raw).expiry;
   }
 
-  /**
-   * Parses written expiry dates in ANY common format:
-   * - Arabic labels (تاريخ الانتهاء، تاريخ الصلاحية، انتهاء، صلاحية، ينتهي، صالح حتى)
-   * - English labels (EXP, EXPIRY, ED, USE BY, VALID, BB, BBE)
-   * - Numeric formats (DD/MM/YYYY, YYYY-MM-DD, MM/YYYY, MM/YY, YYYY/MM, DD.MM.YY)
-   * - English & Arabic month names (JAN 2027, 15-MAR-2028, يونيو 2027)
-   * - Also detects embedded GS1 barcode dates ((17)YYMMDD / 01...17YYMMDD)
-   */
   function parseOCRExpiry(rawText) {
     if (!rawText) return null;
     const text = toEnDigits(String(rawText)).replace(/\r/g, '\n');
 
-    // First check embedded GS1 barcode date
     const gs1 = parseGS1Barcode(text);
     if (gs1.expiry) return gs1.expiry;
 
@@ -207,7 +193,7 @@
     const candidates = [];
     const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
 
-    const EXP_RE = /(?:^|[^A-Z])(EXP|EXPIRY|EXPIRATION|EXPIRE|EX\.?|E\.D\.?|ED|USE\s*BY|VALID|BB|BBE|END)\b|انتهاء|إنتهاء|صلاحية|صلاحيه|ينتهي|تاريخ\s*الانتهاء|تاريخ\s*الإنتهاء|تاريخ\s*الصلاحية|تاريخ\s*الصلاحيه|صالح\s*حتى|نهاية\s*الصلاحية/i;
+    const EXP_RE = /(?:^|[^A-Z])(E\s*XP|EXP|EXPIRY|EXPIRATION|EXPIRE|EX\.?|E\.D\.?|ED|USE\s*BY|VALID|BB|BBE|END)\b|انتهاء|إنتهاء|صلاحية|صلاحيه|ينتهي|تاريخ\s*الانتهاء|تاريخ\s*الإنتهاء|تاريخ\s*الصلاحية|تاريخ\s*الصلاحيه|صالح\s*حتى|نهاية\s*الصلاحية/i;
     const MFG_RE = /(?:^|[^A-Z])(MFG|MFD|M\.F\.G|M\.D\.?|PROD|PRODUCTION|FAB|MANUF|DOM|PD)\b|إنتاج|انتاج|تصنيع|تاريخ\s*الإنتاج|تاريخ\s*الانتاج/i;
 
     function scoreLocalContext(line, matchIndex, prevLine) {
@@ -225,7 +211,6 @@
         return lastExp > lastMfg ? 100 : -100;
       }
 
-      // RTL Arabic label can appear immediately AFTER the date in PDF extracted text!
       if (EXP_RE.test(after) && !MFG_RE.test(after)) return 90;
       if (MFG_RE.test(after) && !EXP_RE.test(after)) return -90;
 
@@ -254,26 +239,22 @@
       const prevLine = idx > 0 ? lines[idx - 1] : '';
       let m;
 
-      // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YY
       const reDMY = /(?<!\d)(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(20\d{2}|\d{2})(?!\d)/g;
       while ((m = reDMY.exec(line)) !== null) {
         const p1 = parseInt(m[1], 10);
         const p2 = parseInt(m[2], 10);
         const yr = parseInt(m[3], 10);
-        // Handle MM/DD/YYYY gracefully if middle > 12 and first <= 12
         const res = (p2 > 12 && p1 <= 12)
           ? buildResult(yr, p1, p2, 'OCR')
           : buildResult(yr, p2, p1, 'OCR');
         addCandidate(res, scoreLocalContext(line, m.index, prevLine));
       }
 
-      // YYYY-MM-DD or YYYY/MM/DD
       const reYMD = /(?<!\d)(20\d{2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})(?!\d)/g;
       while ((m = reYMD.exec(line)) !== null) {
         addCandidate(buildResult(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // English text month: 15 MAR 2027, MAR 2027, MAR-27
       const reTextMon = /(?:(\d{1,2})\s*[\-\/\.\s]\s*)?\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)[A-Z]*\s*[\-\/\.\s]?\s*(20\d{2}|\d{2})\b/gi;
       while ((m = reTextMon.exec(line)) !== null) {
         const d = m[1] ? parseInt(m[1], 10) : 0;
@@ -281,7 +262,6 @@
         addCandidate(buildResult(parseInt(m[3], 10), mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Year then English month: 2027 MAR or 2027-MAR-15
       const reYearMon = /\b(20\d{2})\s*[\-\/\.\s]\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)[A-Z]*(?:\s*[\-\/\.\s]\s*(\d{1,2}))?\b/gi;
       while ((m = reYearMon.exec(line)) !== null) {
         const mo = monthMap[m[2].toUpperCase().slice(0, 4)] || monthMap[m[2].toUpperCase().slice(0, 3)];
@@ -289,7 +269,6 @@
         addCandidate(buildResult(parseInt(m[1], 10), mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Arabic text month: 15 يونيو 2027 أو يونيو 2027
       const reArMon = /(?:(\d{1,2})\s*[\-\/\.\s]\s*)?(يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)\s*[\-\/\.\s]?\s*(20\d{2}|\d{2})/g;
       while ((m = reArMon.exec(line)) !== null) {
         const d = m[1] ? parseInt(m[1], 10) : 0;
@@ -297,25 +276,21 @@
         addCandidate(buildResult(parseInt(m[3], 10), mo, d, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // MM/YYYY or MM-YYYY or MM YYYY
       const reMY = /(?<![\/\-\.\d])(0?[1-9]|1[0-2])\s*(?:[\/\-\.]|\s+)\s*(20\d{2})(?![\/\-\.\d])/g;
       while ((m = reMY.exec(line)) !== null) {
         addCandidate(buildResult(parseInt(m[2], 10), parseInt(m[1], 10), 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // MM/YY or MM-YY
       const reMYShort = /(?<![\/\-\.\d])(0?[1-9]|1[0-2])\s*[\/\-\.]\s*(\d{2})(?![\/\-\.\d])/g;
       while ((m = reMYShort.exec(line)) !== null) {
         addCandidate(buildResult(parseInt(m[2], 10), parseInt(m[1], 10), 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // YYYY/MM or YYYY-MM
       const reYM = /(?<![\/\-\.\d])(20\d{2})\s*[\/\-\.]\s*(0?[1-9]|1[0-2])(?![\/\-\.\d])/g;
       while ((m = reYM.exec(line)) !== null) {
         addCandidate(buildResult(parseInt(m[1], 10), parseInt(m[2], 10), 0, 'OCR'), scoreLocalContext(line, m.index, prevLine));
       }
 
-      // Compact YYMMDD right after EXP / تاريخ الانتهاء
       const reCompact = /(?:EXP|EXPIRY|ED|انتهاء|إنتهاء|صلاحية)\s*[:#\-]?\s*(\d{2})(0[1-9]|1[0-2])(00|0[1-9]|[12]\d|3[01])(?!\d)/gi;
       while ((m = reCompact.exec(line)) !== null) {
         addCandidate(buildResult(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), 'OCR'), 100);
@@ -332,9 +307,6 @@
     return candidates[0].res;
   }
 
-  /**
-   * Unified helper: extracts BOTH GTIN (if barcode) and Expiry (GS1 barcode OR written EXP/تاريخ الانتهاء).
-   */
   function extractAnyExpiry(rawText) {
     const gs1 = parseGS1Barcode(rawText);
     const expiry = gs1.expiry || parseOCRExpiry(rawText);
@@ -386,68 +358,124 @@
     return d.slice(0, 2) + '/' + d.slice(2, 4) + '/' + d.slice(4);
   }
 
-  // ===== PDF SUPPLY ORDER MATCHER (STRICT MATCH + REVIEWABLE OUTSIDE LIST + MULTI-LINE & GS1 SUPPORT) =====
-  function normalizeDrugText(str) {
-    return toEnDigits(String(str || ''))
-      .toLowerCase()
-      .replace(/\b(tablets?|tabs?)\b/g, 'tab')
-      .replace(/\b(capsules?|caps?)\b/g, 'cap')
-      .replace(/\b(ampoules?|amps?)\b/g, 'amp')
-      .replace(/\b(injections?|inj)\b/g, 'inj')
-      .replace(/\b(syringes?|syr)\b/g, 'syr')
-      .replace(/\b(vials?)\b/g, 'vial')
-      .replace(/\b(gm|grams?)\b/g, 'g')
-      .replace(/(\d)\s+(mg|mcg|g|ml|iu|%)\b/g, '$1$2')
-      .replace(/[^a-z0-9\u0600-\u06FF\.\/%]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+  // ===== PDF SUPPLY ORDER & NUPCO DELIVERY NOTE PARSER =====
+  function isHeaderOrFooterLine(line) {
+    const l = String(line || '').trim();
+    return /\b(Order\s*Create\s*Date|Dispatch\s*Date|Shipment\s*Number|Order\s*Number|Cust\s*Order\s*Number|Dispatched\s*User|Goods\s*Delivery\s*Note|Total\s*Quantity|Truck\s*Number|Pallets\s*Count|Confirmation\s*of\s*receipt|Delivery\s*Time|Receiver\s*Name|Consignee|NUPCO\s*Qassim|D2D\s*WHSE|Al\s*Rass\s*General\s*Hospital|Pharmacy\s*RKH|Page\s*:\s*\d)\b/i.test(l) ||
+      /قائمة\s*الإبر|صفحة\s*\d+\s*من|ةحفص\s*\d|باركود\s*الصلاحية|اسم\s*الدواء\s*والتفاصيل/.test(l);
   }
 
-  function stripDatesAndBarcodes(line) {
-    return toEnDigits(String(line || ''))
+  function cleanNupcoAndMetadataLine(line) {
+    let s = toEnDigits(String(line || ''));
+
+    // Strip GS1 barcodes & dates
+    s = s
       .replace(/\(01\)\s*\d{14}/g, ' ')
       .replace(/\(17\)\s*\d{6}/g, ' ')
       .replace(/\(10\)\s*[A-Za-z0-9\-]+/g, ' ')
       .replace(/\(21\)\s*[A-Za-z0-9\-]+/g, ' ')
       .replace(/(?:^|\s)01\d{14}(?:17\d{6})?[A-Za-z0-9]*/g, ' ')
-      .replace(/\b\d{12,18}\b/g, ' ')
+      .replace(/\b\d{10,18}\b/g, ' ') // NUPCO 13-digit Item No (e.g. 5113162100011) & long codes
+      .replace(/\b\d{3}-\d{3}-\d{3}\b/g, ' ') // Order code like 006-043-135
       .replace(/\b\d{1,2}\s*[\/\-\.]\s*\d{1,2}\s*[\/\-\.]\s*(?:20\d{2}|\d{2})\b/g, ' ')
       .replace(/\b20\d{2}\s*[\/\-\.]\s*\d{1,2}\s*[\/\-\.]\s*\d{1,2}\b/g, ' ')
       .replace(/\b(?:0?[1-9]|1[0-2])\s*[\/\-\.]\s*(?:20\d{2}|\d{2})\b/g, ' ')
-      .replace(/\b20\d{2}\s*[\/\-\.]\s*(?:0?[1-9]|1[0-2])\b/g, ' ')
-      .replace(/(?:^|\s)(?:EXP|EXPIRY|EXPIRATION|EXPIRE|MFG|MFD|PROD|LOT|BATCH|QTY|GTIN|S\/N|SN|E\.D\.?|ED)\s*[:#\-]?/gi, ' ')
+      .replace(/\b20\d{2}\s*[\/\-\.]\s*(?:0?[1-9]|1[0-2])\b/g, ' ');
+
+    // Strip Arabic metadata (normal, reversed, AND spaced PDF letters!)
+    s = s
       .replace(/تاريخ\s*الانتهاء|تاريخ\s*الإنتهاء|تاريخ\s*الصلاحية|تاريخ\s*الصلاحيه|تاريخ\s*الإنتاج|تاريخ\s*الانتاج|صالح\s*حتى|انتهاء|إنتهاء|صلاحية|صلاحيه|باركود/g, ' ')
+      .replace(/الطلب|ب\s*ل\s*ط\s*ل\s*ا|التشغيلة|ة\s*ل\s*ي\s*غ\s*ش\s*ت\s*ل\s*ا|الكمية|ة\s*ي\s*م\s*ك\s*ل\s*ا/g, ' ');
+
+    // Strip NUPCO table right-side columns (Item Family, Client ID, Cust Item Code, QU, Quantity)
+    s = s.replace(/\b(TBCAP|HOSPD|HOSPB|COLDM|SOLU|MMIX|SYRP|ANTBI|Unknown|MOH-QASSIM|MOHD2D-RASS|MOH\s*QASSIM)\b.*$/i, ' ');
+
+    // Strip Batch ... / Expiry Date ... / EXP ... tokens & batch alphanumeric codes on metadata lines
+    if (/\b(Batch|Expiry\s*Date|E\s*XP|EXP)\b/i.test(s) || /:\s*[A-Z0-9\-]{4,}/.test(s)) {
+      s = s
+        .replace(/\b(Batch|Expiry\s*Date|E\s*XP|EXP|EXPIRY|EXPIRATION|EXPIRE|MFG|MFD|PROD|LOT|QTY|GTIN|E\.D\.?|ED)\b[\s:\.\-#]*/gi, ' ')
+        .replace(/\b(?=[A-Z0-9\-]*\d)[A-Z0-9\-]{4,12}\b/g, ' '); // Batch IDs like 26G04, VT6MG31S1, 2012002, PR4704
+    }
+
+    // Strip leading line numbers (e.g. "10 ", "20 ", "1 ", "2 ") and trailing standalone unit/qty tokens
+    s = s
+      .replace(/^\s*\d{1,3}\s+/, ' ')
+      .replace(/\b(VL|PS|EA|BT|TB|CP|TU|BG|IJ|AP|AMP)\b(?=\s*\d*\s*$)/gi, ' ')
+      .replace(/\s+\d{1,5}\s*$/g, ' ')
+      .replace(/[:\|•—–_\.]{2,}/g, ' ')
       .replace(/[:\|•—–]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+
+    return s;
   }
 
   function hasMeaningfulDrugName(cleanName) {
     if (!cleanName) return false;
-    const letters = cleanName.replace(/[^A-Za-z\u0600-\u06FF]/g, '');
-    return letters.length >= 3;
+    // Must contain at least one English drug word of 4+ letters (or Arabic 4+ letters not in metadata)
+    const words = cleanName.match(/[A-Za-z]{4,}|[\u0600-\u06FF]{4,}/g) || [];
+    const ignoreWords = new Set(['batch', 'expiry', 'date', 'line', 'item', 'description', 'family', 'client', 'code', 'quantity', 'total', 'page', 'order', 'sender', 'consignee', 'moh', 'qassim', 'rass', 'nupco', 'unknown', 'amp', 'tbcap', 'solu', 'coldm', 'mmix', 'syrp', 'antbi', 'hospd', 'hospb']);
+    const validWords = words.filter(w => !ignoreWords.has(w.toLowerCase()));
+    return validWords.length >= 1;
+  }
+
+  function normalizeDrugText(str) {
+    let s = toEnDigits(String(str || ''))
+      .toLowerCase()
+      .replace(/amoxic(?:illin)?\s*500\s*mg\s*[\+\/]\s*clav(?:ulanic|ulanate)?(?:\s*acid)?\s*100\s*mg/g, 'amoxicillin clavulanic 600mg')
+      .replace(/\bamoxic\b/g, 'amoxicillin')
+      .replace(/\bclav\b/g, 'clavulanic')
+      .replace(/\b(sodium|sod\.?)\b/g, 'na')
+      .replace(/\b(tablets?|tabs?)\b/g, 'tab')
+      .replace(/\b(capsules?|caps?)\b/g, 'cap')
+      .replace(/\b(ampoules?|amps?)\b/g, 'amp')
+      .replace(/\b(injections?|inj\.?)\b/g, 'inj')
+      .replace(/\b(syringes?|syr)\b/g, 'syr')
+      .replace(/\b(vials?|via)\b/g, 'vial')
+      .replace(/\b(powdr|powder)\b/g, 'powder')
+      .replace(/\b(gm|grams?)\b/g, 'g')
+      .replace(/(\d)\s+(mg|mcg|g|ml|iu|meq|%)\b/g, '$1$2')
+      .replace(/[^a-z0-9\u0600-\u06FF\.\/%]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Enoxaparin clinical equivalence: 20mg = 2000iu, 40mg = 4000iu, 60mg = 6000iu, 80mg = 8000iu
+    if (s.includes('enoxaparin')) {
+      s = s
+        .replace(/\b20mg\b/g, '20mg 2000iu')
+        .replace(/\b40mg\b/g, '40mg 4000iu')
+        .replace(/\b60mg\b/g, '60mg 6000iu')
+        .replace(/\b80mg\b/g, '80mg 8000iu');
+    }
+    return s;
   }
 
   function extractStrengthTokens(norm) {
-    const matches = norm.match(/\b\d+(?:\.\d+)?(?:mg|mcg|g|ml|iu|%)(?:\/\d*(?:\.\d+)?(?:ml|g))?|\b\d+(?:\.\d+)?\b/g) || [];
+    const matches = norm.match(/\b\d+(?:\.\d+)?(?:mg|mcg|g|ml|iu|meq|%)(?:\/\d*(?:\.\d+)?(?:ml|g))?|\b\d+(?:\.\d+)?\b/g) || [];
     return matches.filter(t => !/^20[2-4]\d$/.test(t) && !/^\d{5,}$/.test(t));
   }
 
+  function extractNumericStrengths(strengthTokens) {
+    return strengthTokens.map(t => {
+      const m = t.match(/^(\d+(?:\.\d+)?)/);
+      return m ? m[1] : t;
+    });
+  }
+
   function extractDrugWordTokens(norm) {
-    const stop = new Set(['tab', 'cap', 'amp', 'inj', 'syr', 'vial', 'sol', 'solution', 'iv', 'im', 'sc', 'po', 'hcl', 'sodium', 'sulphate', 'sulfate', 'pre', 'filled', 'for', 'with', 'in', 'of', 'the', 'and', 'mg', 'ml', 'g', 'mcg', 'exp', 'mfg', 'lot', 'batch', 'qty', 'date', 'expiry', 'barcode', 'code']);
+    const stop = new Set(['tab', 'cap', 'amp', 'inj', 'syr', 'vial', 'sol', 'solution', 'iv', 'im', 'sc', 'po', 'hcl', 'na', 'sodium', 'sulphate', 'sulfate', 'phosphate', 'succinate', 'acetate', 'maleate', 'gluconate', 'hydrochloride', 'arginine', 'propionate', 'valerate', 'powder', 'for', 'with', 'in', 'of', 'the', 'and', 'mg', 'ml', 'g', 'mcg', 'iu', 'exp', 'mfg', 'lot', 'batch', 'qty', 'date', 'expiry', 'barcode', 'code', 'scored', 'oral', 'liquid', 'modified', 'release', 'chewable', 'pen', 'bottle', 'bt', 'mr']);
     return norm
       .split(' ')
       .filter(w => w.length >= 3 && !/^\d/.test(w) && !stop.has(w));
   }
 
-  /**
-   * Matches PDF text lines against existing medications in the Google Sheet.
-   * - Supports GS1 barcodes AND written dates (EXP / تاريخ الانتهاء / any format)
-   * - Pairs multi-line records (e.g. drug name on line i-1, barcode/EXP on line i)
-   * - Returns BOTH `matched` (strict sheet matches, checked by default) AND `outside`
-   *   (unmatched items with extracted name, date, and optional closest sheet suggestion,
-   *    unchecked by default so the user can review and approve adding or linking them).
-   */
+  function detectDosageForm(norm) {
+    if (/\b(inj|vial|amp|iv|im|pen|prefilled|autoinjector)\b/.test(norm)) return 'inj';
+    if (/\b(tab|cap|chewable|scored)\b/.test(norm)) return 'oral_solid';
+    if (/\b(syrup|oral liquid|suspension|drops|spray|inhaler|cream|ointment)\b/.test(norm)) return 'other_form';
+    return 'unknown';
+  }
+
   function matchPDFRowsToSheet(pdfLines, sheetMeds, deptFilter, gtinMap) {
     const pool = (sheetMeds || []).filter(m => !deptFilter || deptFilter === 'ALL' || m.dept === deptFilter);
     const preparedPool = pool.map(m => {
@@ -456,7 +484,8 @@
         med: m,
         norm,
         words: extractDrugWordTokens(norm),
-        strengths: extractStrengthTokens(norm)
+        strengths: extractStrengthTokens(norm),
+        form: detectDosageForm(norm)
       };
     });
 
@@ -466,7 +495,8 @@
         med: m,
         norm,
         words: extractDrugWordTokens(norm),
-        strengths: extractStrengthTokens(norm)
+        strengths: extractStrengthTokens(norm),
+        form: detectDosageForm(norm)
       };
     });
 
@@ -479,12 +509,22 @@
 
     function findBestInPool(normLine, searchPool) {
       const lineStrengths = extractStrengthTokens(normLine);
+      const lineNums = extractNumericStrengths(lineStrengths);
+      const lineForm = detectDosageForm(normLine);
       let best = null;
       let bestScore = 0;
 
+      const lineIsInsulin = /\binsulin\b/.test(normLine);
       for (let i = 0; i < searchPool.length; i++) {
         const entry = searchPool[i];
         if (!entry.words.length) continue;
+
+        // Safety guards BEFORE exact containment:
+        // 1) Never match an Insulin product to a non-insulin drug (e.g. Protamine Sulfate)
+        if (lineIsInsulin && !entry.norm.includes('insulin')) continue;
+        // 2) Prevent oral tablets/capsules matching Injection-only sheet entries & vice versa
+        if (lineForm === 'oral_solid' && entry.med.dept === 'Injection') continue;
+        if (lineForm === 'inj' && entry.med.dept === 'Tablet') continue;
 
         let score = 0;
         if (normLine.includes(entry.norm)) {
@@ -504,17 +544,29 @@
           const wordRatio = matchedWords / entry.words.length;
           if (wordRatio < 0.55) continue;
 
+          // Dosage form guard: prevent "PARACETAMOL 500 MG TABLET" matching "Injection: Paracetamol"
+          if (lineForm === 'oral_solid' && entry.med.dept === 'Injection') continue;
+          if (lineForm === 'inj' && entry.med.dept === 'Tablet') continue;
+
           if (entry.strengths.length > 0 && lineStrengths.length > 0) {
-            const matchedStrengths = entry.strengths.filter(st =>
-              normLine.includes(st) || lineStrengths.includes(st)
-            );
-            if (matchedStrengths.length === 0) {
+            const entryNums = extractNumericStrengths(entry.strengths);
+            const exactStrengths = entry.strengths.filter(st => normLine.includes(st) || lineStrengths.includes(st));
+            const numStrengths = entryNums.filter(n => lineNums.includes(n));
+            if (exactStrengths.length > 0) {
+              score += exactStrengths.length * 40;
+            } else if (numStrengths.length > 0 && lineStrengths.some(st => /^\d+(?:\.\d+)?$/.test(st))) {
+              // e.g. PDF has "DEXAMETHASONE SODIUM PHOSPHATE 8" and sheet has "Dexamethasone 8mg"
+              score += numStrengths.length * 30;
+            } else {
               continue; // Reject conflicting strength (e.g. 500mg vs 100mg)
             }
-            score += matchedStrengths.length * 35;
           }
 
-          score += Math.round(wordRatio * 60) + matchedWords * 10;
+          // Bonus for matching department form
+          if (lineForm === 'inj' && (entry.med.dept === 'Injection' || entry.med.dept === 'HA-Hazard')) score += 15;
+          if (lineForm === 'oral_solid' && entry.med.dept === 'Tablet') score += 15;
+
+          score += Math.round(wordRatio * 60) + matchedWords * 12;
         }
 
         if (score > bestScore) {
@@ -527,26 +579,25 @@
 
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
-      if (line.length < 4) continue;
+      if (line.length < 4 || isHeaderOrFooterLine(line)) continue;
 
       const parsed = extractAnyExpiry(line);
       if (!parsed.expiry) continue;
 
       const exp = parsed.expiry;
-      let candidateName = stripDatesAndBarcodes(line);
+      let candidateName = cleanNupcoAndMetadataLine(line);
       let combinedSource = line;
 
-      // Multi-line PDF pairing: if the date/barcode line has no drug name on it,
-      // check the line right above (idx - 1), then two lines above (idx - 2), then right below (idx + 1)
+      // Multi-line pairing: look above (idx-1, idx-2, idx-3) for the drug Description line!
       if (!hasMeaningfulDrugName(candidateName)) {
-        const neighbors = [idx - 1, idx - 2, idx + 1];
+        const neighbors = [idx - 1, idx - 2, idx - 3, idx + 1];
         for (const nIdx of neighbors) {
           if (nIdx < 0 || nIdx >= lines.length) continue;
           const nLine = lines[nIdx];
-          // Don't steal a line that itself has its own different expiry date
+          if (isHeaderOrFooterLine(nLine)) continue;
           const nParsed = extractAnyExpiry(nLine);
           if (nParsed.expiry) continue;
-          const cleanedN = stripDatesAndBarcodes(nLine);
+          const cleanedN = cleanNupcoAndMetadataLine(nLine);
           if (hasMeaningfulDrugName(cleanedN)) {
             candidateName = cleanedN;
             combinedSource = `${cleanedN} | ${line}`;
@@ -555,7 +606,9 @@
         }
       }
 
-      // 1. Check GTIN map first if barcode GTIN was present on this line
+      // Skip if still no meaningful drug name and no GTIN (e.g. stray header/stamp date)
+      if (!hasMeaningfulDrugName(candidateName) && !parsed.gtin) continue;
+
       let best = null;
       let bestScore = 0;
       if (parsed.gtin && gtinMap && gtinMap[parsed.gtin]) {
@@ -567,7 +620,6 @@
         }
       }
 
-      // 2. Name matching against filtered pool
       const normLine = normalizeDrugText(candidateName);
       if (!best && normLine.length >= 3) {
         const res = findBestInPool(normLine, preparedPool);
@@ -589,20 +641,28 @@
         continue;
       }
 
-      // 3. Outside Sheet / Unmatched -> keep it for user review & approval!
       const displayName = hasMeaningfulDrugName(candidateName)
         ? candidateName
-        : (parsed.gtin ? `باركود ${parsed.gtin}` : `سطر #${idx + 1}: ${line.slice(0, 45)}`);
+        : `باركود ${parsed.gtin}`;
 
       const outKey = `${displayName.toLowerCase()}::${exp.dateStr}`;
       if (seenOutsideKeys.has(outKey)) continue;
       seenOutsideKeys.add(outKey);
 
-      // Find closest soft suggestion from all meds (to make linking 1 tap if it's a slight spelling difference)
       let suggestedMed = null;
       if (normLine.length >= 3) {
         const soft = findBestInPool(normLine, allPrepared);
-        if (soft.med && soft.score >= 40) suggestedMed = soft.med;
+        if (soft.med && soft.score >= 45) suggestedMed = soft.med;
+      }
+
+      // Auto-guess department for new drug based on dosage form
+      const form = detectDosageForm(normLine);
+      let defaultDept = (deptFilter && deptFilter !== 'ALL') ? deptFilter : 'Injection';
+      if (deptFilter === 'ALL' || !deptFilter) {
+        if (form === 'oral_solid') defaultDept = 'Tablet';
+        else if (normLine.includes('insulin')) defaultDept = 'Fridge';
+        else if (form === 'inj') defaultDept = 'Injection';
+        else defaultDept = 'Other';
       }
 
       outside.push({
@@ -612,10 +672,10 @@
         sourceLabel: parsed.sourceLabel,
         gtin: parsed.gtin || null,
         suggestedMed,
-        selected: false, // Unchecked by default — user explicitly approves!
+        selected: false,
         action: suggestedMed ? 'map' : 'add',
         targetMedId: suggestedMed ? suggestedMed.id : '',
-        targetDept: (deptFilter && deptFilter !== 'ALL') ? deptFilter : 'Injection'
+        targetDept: defaultDept
       });
     }
 

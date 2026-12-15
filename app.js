@@ -77,7 +77,61 @@
     return data;
   }
 
-  // ===== PDF SUPPLY ORDER IMPORT (PDF.js + OCR fallback + Strict Sheet Matcher) =====
+  // ===== PDF SUPPLY ORDER IMPORT (PDF.js + Smart Auto-Rotate Scanned NUPCO OCR) =====
+  let pdfCancelRequested = false;
+
+  async function renderPdfPageToCanvas(page, scale, rotationDeg) {
+    const baseVp = page.getViewport({ scale });
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = Math.round(baseVp.width);
+    srcCanvas.height = Math.round(baseVp.height);
+    const srcCtx = srcCanvas.getContext('2d');
+    srcCtx.fillStyle = '#FFFFFF';
+    srcCtx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
+    await page.render({ canvasContext: srcCtx, viewport: baseVp }).promise;
+
+    let outCanvas = srcCanvas;
+    if (rotationDeg && rotationDeg % 360 !== 0) {
+      const rad = (rotationDeg * Math.PI) / 180;
+      const swap = (rotationDeg % 180 !== 0);
+      outCanvas = document.createElement('canvas');
+      outCanvas.width = swap ? srcCanvas.height : srcCanvas.width;
+      outCanvas.height = swap ? srcCanvas.width : srcCanvas.height;
+      const ctx = outCanvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      ctx.translate(outCanvas.width / 2, outCanvas.height / 2);
+      ctx.rotate(rad);
+      ctx.drawImage(srcCanvas, -srcCanvas.width / 2, -srcCanvas.height / 2);
+    }
+
+    // Light grayscale + contrast boost for crisp OCR on faint NUPCO scans
+    const ctx = outCanvas.getContext('2d');
+    const imgData = ctx.getImageData(0, 0, outCanvas.width, outCanvas.height);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      let c = (gray - 128) * 1.45 + 128;
+      if (c < 0) c = 0;
+      else if (c > 255) c = 255;
+      d[i] = d[i + 1] = d[i + 2] = c;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return outCanvas;
+  }
+
+  function scoreOcrOrientation(text, confidence) {
+    const t = String(text || '');
+    let score = 0;
+    if (/Expiry\s*Date|Batch|Description|Item\s*No|nupco|Goods\s*Delivery/i.test(t)) score += 120;
+    if (/\b(TABLET|CAPSULE|INJ|INJECTION|VIAL|MG|ML|MCG|PEN|SYRUP|CREAM|DROPS)\b/i.test(t)) score += 60;
+    if (/\b\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]20\d{2}\b/.test(t)) score += 50;
+    const enWords = (t.match(/[A-Za-z]{4,}/g) || []).length;
+    score += Math.min(enWords * 4, 80);
+    score += Math.round((confidence || 0) * 0.5);
+    return score;
+  }
+
   async function handlePdfFileSelected(file) {
     if (!file) return;
     if (typeof pdfjsLib === 'undefined') {
@@ -86,56 +140,116 @@
     }
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
+    pdfCancelRequested = false;
+    const cancelBtn = $('btnCancelBusy');
+    if (cancelBtn) {
+      cancelBtn.classList.remove('hidden');
+      cancelBtn.onclick = () => { pdfCancelRequested = true; cancelBtn.textContent = 'جاري الإيقاف...'; };
+      cancelBtn.textContent = '⏹️ إيقاف وعرض ما تمت قراءته';
+    }
+
     setBusy(true, 'جاري قراءة ملف الطلبية PDF...');
+    let ocrWorker = null;
+    let detectedRotation = null;
+
     try {
       const arrayBuf = await file.arrayBuffer();
       const pdf = await pdfjsLib.getDocument({ data: arrayBuf }).promise;
       const allLines = [];
 
       for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        if (pdfCancelRequested) break;
         $('ocrBusyText').textContent = `جاري قراءة صفحة ${pageNum} من ${pdf.numPages}...`;
         const page = await pdf.getPage(pageNum);
         const textContent = await page.getTextContent();
 
-        if (textContent.items && textContent.items.length > 3) {
-          // Group text items by approximate Y coordinate so table rows stay intact
+        if (textContent.items && textContent.items.length > 5) {
+          // Group text items by approximate Y coordinate & smart horizontal gap
           const rowsByY = [];
           textContent.items.forEach(item => {
-            const str = (item.str || '').trim();
-            if (!str) return;
+            const rawStr = item.str || '';
+            if (!rawStr.trim()) return;
             const y = item.transform ? item.transform[5] : 0;
             const x = item.transform ? item.transform[4] : 0;
-            let row = rowsByY.find(r => Math.abs(r.y - y) <= 6);
+            const w = item.width || 0;
+            let row = rowsByY.find(r => Math.abs(r.y - y) <= 5);
             if (!row) {
               row = { y, cells: [] };
               rowsByY.push(row);
             }
-            row.cells.push({ x, str });
+            row.cells.push({ x, w, str: rawStr });
           });
           rowsByY.sort((a, b) => b.y - a.y);
           rowsByY.forEach(r => {
             r.cells.sort((a, b) => a.x - b.x);
-            allLines.push(r.cells.map(c => c.str).join(' '));
+            let lineStr = '';
+            for (let ci = 0; ci < r.cells.length; ci++) {
+              const cur = r.cells[ci];
+              if (ci > 0) {
+                const prev = r.cells[ci - 1];
+                const gap = cur.x - (prev.x + prev.w);
+                if (gap > 2.2) lineStr += ' ';
+              }
+              lineStr += cur.str;
+            }
+            if (lineStr.trim()) allLines.push(lineStr.trim());
           });
         } else if (typeof Tesseract !== 'undefined') {
-          // Scanned PDF page fallback via OCR
-          $('ocrBusyText').textContent = `الصفحة ${pageNum} مصوّرة — جاري القراءة بـ OCR...`;
-          const viewport = page.getViewport({ scale: 1.8 });
-          const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-          const ocr = await Tesseract.recognize(canvas, 'eng');
-          const ocrLines = ((ocr && ocr.data && ocr.data.text) || '').split('\n');
-          ocrLines.forEach(l => { if (l.trim()) allLines.push(l.trim()); });
+          if (!ocrWorker) {
+            $('ocrBusyText').textContent = 'جاري تجهيز محرك قراءة الملفات المصورة (OCR)...';
+            ocrWorker = await Tesseract.createWorker('eng');
+          }
+
+          // Auto-detect sideways/landscape scan rotation on the first scanned page (e.g. NUPCO 90° CW)
+          if (detectedRotation === null) {
+            $('ocrBusyText').textContent = `فحص اتجاه الصفحة ${pageNum} تلقائياً...`;
+            let bestRot = 0;
+            let bestScore = -1;
+            let bestText = '';
+            const candidates = [90, 0, 270];
+            for (const rot of candidates) {
+              if (pdfCancelRequested) break;
+              const probeCanvas = await renderPdfPageToCanvas(page, 1.35, rot);
+              const res = await ocrWorker.recognize(probeCanvas);
+              const txt = (res && res.data && res.data.text) || '';
+              const conf = (res && res.data && res.data.confidence) || 0;
+              const sc = scoreOcrOrientation(txt, conf);
+              if (sc > bestScore) {
+                bestScore = sc;
+                bestRot = rot;
+                bestText = txt;
+              }
+              if (sc >= 200) break; // Clear NUPCO / English match found immediately!
+            }
+            detectedRotation = bestRot;
+            // Re-read page 1 at full crisp resolution if probe was low-res or use high-res pass
+            if (!pdfCancelRequested) {
+              $('ocrBusyText').textContent = `جاري قراءة صفحة ${pageNum} من ${pdf.numPages}${detectedRotation ? ` (تدوير ${detectedRotation}°)` : ''}...`;
+              const hiCanvas = await renderPdfPageToCanvas(page, 1.85, detectedRotation);
+              const hiRes = await ocrWorker.recognize(hiCanvas);
+              const hiTxt = (hiRes && hiRes.data && hiRes.data.text) || bestText;
+              hiTxt.split('\n').forEach(l => { if (l.trim()) allLines.push(l.trim()); });
+            }
+          } else {
+            $('ocrBusyText').textContent = `جاري قراءة صفحة ${pageNum} من ${pdf.numPages}${detectedRotation ? ` (تدوير ${detectedRotation}°)` : ''}...`;
+            const canvas = await renderPdfPageToCanvas(page, 1.85, detectedRotation);
+            const ocr = await ocrWorker.recognize(canvas);
+            const ocrLines = ((ocr && ocr.data && ocr.data.text) || '').split('\n');
+            ocrLines.forEach(l => { if (l.trim()) allLines.push(l.trim()); });
+          }
         }
       }
 
+      if (ocrWorker) {
+        try { await ocrWorker.terminate(); } catch (_) {}
+        ocrWorker = null;
+      }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
       setBusy(false);
-      state.pdfRawLines = allLines;
-      $('pdfFileName').textContent = file.name;
 
-      // Populate department filter dropdown
+      state.pdfRawLines = allLines;
+      $('pdfFileName').textContent = file.name + (pdfCancelRequested ? ' (قراءة جزئية)' : '');
+
       const sel = $('pdfDeptFilter');
       sel.innerHTML = `<option value="ALL">كل أقسام الشيت الـ 6 (تلقائي حسب قسم كل دواء)</option>` +
         state.departments.map(d => `<option value="${d.name}">${d.icon} ${d.label} (${d.name}) فقط</option>`).join('');
@@ -144,6 +258,10 @@
       recomputePdfMatches();
       $('pdfModal').classList.remove('hidden');
     } catch (e) {
+      if (ocrWorker) {
+        try { await ocrWorker.terminate(); } catch (_) {}
+      }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
       setBusy(false);
       showToast('تعذر قراءة ملف PDF. تأكد أنه غير محمي بكلمة مرور.', 3600);
     }
