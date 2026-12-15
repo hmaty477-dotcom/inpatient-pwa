@@ -1,10 +1,10 @@
-const CACHE_NAME = 'inpatient-pharm-pwa-v2';
+const CACHE_NAME = 'inpatient-pharm-pwa-v2.2';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=2',
-  './parser.js?v=2',
-  './app.js?v=2',
+  './styles.css?v=2.1',
+  './parser.js?v=2.1',
+  './app.js?v=2.1',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'

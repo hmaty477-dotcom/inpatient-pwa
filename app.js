@@ -151,39 +151,123 @@
 
   function recomputePdfMatches() {
     const deptFilter = $('pdfDeptFilter').value;
-    const res = window.ExpiryParser.matchPDFRowsToSheet(state.pdfRawLines, state.meds, deptFilter);
+    const res = window.ExpiryParser.matchPDFRowsToSheet(state.pdfRawLines, state.meds, deptFilter, state.gtinMap);
     state.pdfMatchResult = res;
 
     $('pdfCountMatched').textContent = res.matched.length;
     $('pdfCountDup').textContent = res.duplicates.length;
-    $('pdfCountIgnored').textContent = res.ignoredOutside;
+    $('pdfCountIgnored').textContent = res.outside.length;
 
     const wrap = $('pdfMatchedList');
-    if (!res.matched.length) {
-      wrap.innerHTML = '<div class="loading-empty" style="padding:22px 10px;">لم يتم العثور على تواريخ جديدة لأدوية مطابقة في هذا القسم.<br><small>يمكنك تغيير فلتر القسم أعلاه أو التأكد من وجود تواريخ في ملف الـ PDF.</small></div>';
+    if (!res.matched.length && !res.outside.length && !res.duplicates.length) {
+      wrap.innerHTML = '<div class="loading-empty" style="padding:22px 10px;">لم يتم العثور على تواريخ انتهاء في ملف الـ PDF.<br><small>تأكد أن الملف يحتوي على تواريخ (باركود أو EXP أو تاريخ الانتهاء) أو غير محمي بكلمة مرور.</small></div>';
       $('btnConfirmPdfImport').disabled = true;
-      $('btnConfirmPdfImport').textContent = 'لا توجد أصناف جديدة للإضافة';
+      $('btnConfirmPdfImport').textContent = 'لا توجد أصناف للإضافة';
       return;
     }
 
-    wrap.innerHTML = res.matched.map((item, idx) => `
-      <div class="pdf-match-card">
-        <div class="pdf-match-top">
-          <input type="checkbox" class="pdf-match-check" data-pdf-idx="${idx}" ${item.selected ? 'checked' : ''} />
-          <div style="flex:1;">
-            <div style="font-size:14px;font-weight:800;direction:ltr;text-align:right;color:#0F172A;">${escapeHtml(item.med.name)}</div>
-            <div style="margin-top:3px;">
-              <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
+    const sortedMeds = [...state.meds].sort((a, b) => a.name.localeCompare(b.name));
+    const medOptionsHtml = sortedMeds.map(m =>
+      `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)} (${m.dept})</option>`
+    ).join('');
+
+    const deptOptionsHtml = state.departments.map(d =>
+      `<option value="${d.name}">${d.icon} ${d.label} (${d.name})</option>`
+    ).join('');
+
+    let html = '';
+
+    // Section 1: Matched medications already in Sheet
+    if (res.matched.length) {
+      html += `<div class="pdf-section-title"><span>✅ متطابقة مع الشيت (جاهزة)</span><span>${res.matched.length}</span></div>`;
+      html += res.matched.map((item, idx) => `
+        <div class="pdf-match-card">
+          <div class="pdf-match-top">
+            <input type="checkbox" class="pdf-match-check" data-pdf-idx="${idx}" ${item.selected ? 'checked' : ''} />
+            <div style="flex:1;">
+              <div style="font-size:14px;font-weight:800;direction:ltr;text-align:right;color:#0F172A;">${escapeHtml(item.med.name)}</div>
+              <div style="margin-top:3px;">
+                <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
+                ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+              </div>
             </div>
           </div>
+          <div class="pdf-date-edit">
+            <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
+            <input type="text" inputmode="tel" data-pdf-date="${idx}" value="${item.expiry.dateStr}" />
+          </div>
         </div>
-        <div class="pdf-date-edit">
-          <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
-          <input type="text" inputmode="tel" data-pdf-date="${idx}" value="${item.expiry.dateStr}" />
-        </div>
-      </div>
-    `).join('');
+      `).join('');
+    }
 
+    // Section 1B: Already available in Sheet with the exact same date
+    if (res.duplicates.length) {
+      html += `<div class="pdf-section-title sec-avail"><span>✅ متوفر بالشيت بنفس التاريخ</span><span>${res.duplicates.length}</span></div>`;
+      html += res.duplicates.map(item => `
+        <div class="pdf-avail-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:14px;font-weight:800;direction:ltr;text-align:left;color:#0F172A;flex:1;">${escapeHtml(item.med.name)}</div>
+            <span class="avail-badge avail-yes">متوفر</span>
+          </div>
+          <div style="margin-top:6px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+            <span class="dept-badge">${item.med.deptIcon} ${escapeHtml(item.med.deptLabel)}</span>
+            <span class="date-pill dp-blue">📅 ${escapeHtml(item.expiry.dateStr)}</span>
+            ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+          </div>
+          <div style="margin-top:5px;font-size:11.5px;color:#0369A1;font-weight:600;">
+            موجود بالفعل في الشيت كمتوفر بنفس التاريخ (لا حاجة لتكراره)
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // Section 2: Outside Sheet medications shown for user review & approval
+    if (res.outside.length) {
+      html += `<div class="pdf-section-title sec-warn"><span>⚠️ خارج الشيت — فعّل الصح للموافقة على إضافته</span><span>${res.outside.length}</span></div>`;
+      html += res.outside.map((item, idx) => `
+        <div class="pdf-outside-card ${item.selected ? 'approved' : ''}" id="outCard_${idx}">
+          <div class="pdf-match-top">
+            <input type="checkbox" class="pdf-match-check" data-out-check="${idx}" ${item.selected ? 'checked' : ''} />
+            <div style="flex:1;min-width:0;">
+              <input type="text" class="pdf-name-input" data-out-name="${idx}" value="${escapeHtml(item.extractedName)}" />
+              <div style="margin-top:4px;font-size:11px;color:#64748B;">
+                ${item.sourceLabel ? `<span class="pdf-source-badge">${escapeHtml(item.sourceLabel)}</span>` : ''}
+                ${item.suggestedMed ? `<span style="color:#047857;font-weight:700;">💡 أقرب دواء بالشيت: ${escapeHtml(item.suggestedMed.name)}</span>` : '<span>غير موجود بنفس الاسم في الشيت</span>'}
+              </div>
+            </div>
+          </div>
+          <div class="pdf-date-edit">
+            <span style="font-size:12px;font-weight:700;color:#475569;">تاريخ الانتهاء:</span>
+            <input type="text" inputmode="tel" data-out-date="${idx}" value="${item.expiry.dateStr}" />
+          </div>
+          <div class="pdf-outside-controls">
+            <select data-out-action="${idx}">
+              <option value="add" ${item.action === 'add' ? 'selected' : ''}>➕ إضافة كدواء جديد</option>
+              <option value="map" ${item.action === 'map' ? 'selected' : ''}>🔗 ربط بدواء بالشيت</option>
+            </select>
+            <select data-out-dept="${idx}" class="${item.action === 'add' ? '' : 'hidden'}">
+              ${deptOptionsHtml}
+            </select>
+            <select data-out-med="${idx}" class="${item.action === 'map' ? '' : 'hidden'}" style="direction:ltr;">
+              <option value="">-- اختر الدواء من الشيت --</option>
+              ${medOptionsHtml}
+            </select>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    wrap.innerHTML = html;
+
+    // Set initial selected values for outside dropdowns
+    res.outside.forEach((item, idx) => {
+      const deptSel = wrap.querySelector(`[data-out-dept="${idx}"]`);
+      if (deptSel && item.targetDept) deptSel.value = item.targetDept;
+      const medSel = wrap.querySelector(`[data-out-med="${idx}"]`);
+      if (medSel && item.targetMedId) medSel.value = item.targetMedId;
+    });
+
+    // Matched listeners
     wrap.querySelectorAll('[data-pdf-idx]').forEach(cb => {
       cb.addEventListener('change', () => {
         const i = Number(cb.dataset.pdfIdx);
@@ -208,30 +292,113 @@
       });
     });
 
+    // Outside listeners
+    wrap.querySelectorAll('[data-out-check]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const i = Number(cb.dataset.outCheck);
+        state.pdfMatchResult.outside[i].selected = cb.checked;
+        const card = $(`outCard_${i}`);
+        if (card) card.classList.toggle('approved', cb.checked);
+        updatePdfConfirmButton();
+      });
+    });
+
+    wrap.querySelectorAll('[data-out-name]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const i = Number(inp.dataset.outName);
+        state.pdfMatchResult.outside[i].extractedName = inp.value;
+      });
+    });
+
+    wrap.querySelectorAll('[data-out-date]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const i = Number(inp.dataset.outDate);
+        const formatted = window.ExpiryParser.autoFormatDateInput(inp.value, inp._prev || '');
+        inp.value = formatted;
+        inp._prev = formatted;
+        const parsed = window.ExpiryParser.parseManualDate(formatted);
+        if (parsed && parsed.valid) {
+          state.pdfMatchResult.outside[i].expiry = parsed;
+          inp.style.borderColor = '#10B981';
+        } else {
+          inp.style.borderColor = '#DC2626';
+        }
+      });
+    });
+
+    wrap.querySelectorAll('[data-out-action]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const i = Number(sel.dataset.outAction);
+        const item = state.pdfMatchResult.outside[i];
+        item.action = sel.value;
+        const deptSel = wrap.querySelector(`[data-out-dept="${i}"]`);
+        const medSel = wrap.querySelector(`[data-out-med="${i}"]`);
+        if (deptSel) deptSel.classList.toggle('hidden', item.action !== 'add');
+        if (medSel) medSel.classList.toggle('hidden', item.action !== 'map');
+        // Auto-approve when user actively configures an outside item
+        if (!item.selected) {
+          item.selected = true;
+          const cb = wrap.querySelector(`[data-out-check="${i}"]`);
+          if (cb) cb.checked = true;
+          const card = $(`outCard_${i}`);
+          if (card) card.classList.add('approved');
+        }
+        updatePdfConfirmButton();
+      });
+    });
+
+    wrap.querySelectorAll('[data-out-dept]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const i = Number(sel.dataset.outDept);
+        state.pdfMatchResult.outside[i].targetDept = sel.value;
+      });
+    });
+
+    wrap.querySelectorAll('[data-out-med]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const i = Number(sel.dataset.outMed);
+        state.pdfMatchResult.outside[i].targetMedId = sel.value;
+        if (sel.value && !state.pdfMatchResult.outside[i].selected) {
+          state.pdfMatchResult.outside[i].selected = true;
+          const cb = wrap.querySelector(`[data-out-check="${i}"]`);
+          if (cb) cb.checked = true;
+          const card = $(`outCard_${i}`);
+          if (card) card.classList.add('approved');
+          updatePdfConfirmButton();
+        }
+      });
+    });
+
     updatePdfConfirmButton();
   }
 
   function updatePdfConfirmButton() {
-    const selected = (state.pdfMatchResult && state.pdfMatchResult.matched || []).filter(x => x.selected);
+    const selMatched = (state.pdfMatchResult && state.pdfMatchResult.matched || []).filter(x => x.selected);
+    const selOutside = (state.pdfMatchResult && state.pdfMatchResult.outside || []).filter(x => x.selected);
+    const total = selMatched.length + selOutside.length;
     const btn = $('btnConfirmPdfImport');
-    btn.disabled = selected.length === 0;
-    btn.textContent = selected.length
-      ? `⚡ اعتماد وإضافة الكل للشيت (${selected.length} دواء)`
-      : 'اختر دواءً واحداً على الأقل';
+    btn.disabled = total === 0;
+    const dupCount = (state.pdfMatchResult && state.pdfMatchResult.duplicates || []).length;
+    btn.textContent = total
+      ? `⚡ اعتماد وإضافة المحدد للشيت (${total} صنف)`
+      : (dupCount > 0 ? `الأدوية المطابقة متوفرة بالفعل بنفس التاريخ (${dupCount}) ✅` : 'فعّل الصح بجانب دواء واحد على الأقل');
   }
 
   async function confirmPdfImport() {
-    const selected = (state.pdfMatchResult && state.pdfMatchResult.matched || []).filter(x => x.selected);
-    if (!selected.length) return;
+    const selMatched = (state.pdfMatchResult && state.pdfMatchResult.matched || []).filter(x => x.selected);
+    const selOutside = (state.pdfMatchResult && state.pdfMatchResult.outside || []).filter(x => x.selected);
+    if (!selMatched.length && !selOutside.length) return;
 
-    const payloadItems = [];
-    for (const item of selected) {
+    const batchExpiryItems = [];
+    const newMedItems = [];
+
+    for (const item of selMatched) {
       const parsed = window.ExpiryParser.parseManualDate(item.expiry.dateStr);
       if (!parsed || !parsed.valid) {
         showToast(`تاريخ غير صحيح للدواء ${item.med.name}`);
         return;
       }
-      payloadItems.push({
+      batchExpiryItems.push({
         dept: item.med.dept,
         row: item.med.row,
         name: item.med.name,
@@ -239,13 +406,65 @@
       });
     }
 
+    for (const item of selOutside) {
+      const parsed = window.ExpiryParser.parseManualDate(item.expiry.dateStr);
+      if (!parsed || !parsed.valid) {
+        showToast(`تاريخ غير صحيح للصنف ${item.extractedName}`);
+        return;
+      }
+      if (item.action === 'map') {
+        const targetMed = state.meds.find(m => m.id === item.targetMedId);
+        if (!targetMed) {
+          showToast(`يرجى اختيار الدواء المطابق من الشيت للصنف: ${item.extractedName}`);
+          return;
+        }
+        batchExpiryItems.push({
+          dept: targetMed.dept,
+          row: targetMed.row,
+          name: targetMed.name,
+          dateStr: parsed.dateStr
+        });
+      } else {
+        const cleanName = (item.extractedName || '').trim();
+        if (cleanName.length < 2) {
+          showToast('يرجى كتابة اسم الدواء الجديد قبل الاعتماد.');
+          return;
+        }
+        newMedItems.push({
+          dept: item.targetDept || 'Injection',
+          name: cleanName,
+          dateStr: parsed.dateStr
+        });
+      }
+    }
+
     const btn = $('btnConfirmPdfImport');
     btn.disabled = true;
     btn.textContent = 'جاري الحفظ في الشيت...';
     try {
-      const res = await apiCall({ action: 'batchAddExpiry', items: payloadItems });
+      let addedExpiries = 0;
+      let addedNewMeds = 0;
+
+      if (batchExpiryItems.length) {
+        const res = await apiCall({ action: 'batchAddExpiry', items: batchExpiryItems });
+        addedExpiries = res.addedCount || batchExpiryItems.length;
+      }
+
+      for (const nm of newMedItems) {
+        await apiCall({
+          action: 'addMedication',
+          dept: nm.dept,
+          name: nm.name,
+          dateStr: nm.dateStr
+        });
+        addedNewMeds++;
+      }
+
       $('pdfModal').classList.add('hidden');
-      showToast(`✅ ${res.message}`, 3600);
+      const parts = [];
+      if (addedExpiries) parts.push(`تمت إضافة ${addedExpiries} تاريخ`);
+      if (addedNewMeds) parts.push(`إضافة ${addedNewMeds} دواء جديد`);
+      showToast(`✅ ${parts.join(' و ')} للشيت بنجاح`, 3800);
       await loadMedications(true);
     } catch (e) {
       showToast('❌ ' + e.message, 3800);

@@ -528,7 +528,7 @@ html, body {
   font-size: 12px; font-weight: 800;
 }
 .pdf-sum-ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #A7F3D0; }
-.pdf-sum-dup { background: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; }
+.pdf-sum-dup { background: #E0F2FE; color: #0369A1; border: 1px solid #BAE6FD; }
 .pdf-sum-ign { background: var(--warn-bg); color: var(--warn); border: 1px solid #FDE68A; }
 
 .pdf-match-card {
@@ -570,3 +570,86 @@ html, body {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
 .link-med-item:active { background: var(--primary-soft); }
+
+/* ===== V2.1 OUTSIDE PDF REVIEW CARDS ===== */
+.pdf-section-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1E3A8A;
+  margin: 10px 0 7px;
+  padding: 5px 10px;
+  background: #EFF6FF;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pdf-section-title.sec-warn {
+  color: #92400E;
+  background: #FEF3C7;
+}
+.pdf-outside-card {
+  background: #FFFBEB;
+  border: 1.5px solid #FDE68A;
+  border-right: 4px solid #D97706;
+  border-radius: 13px;
+  padding: 10px 11px;
+  margin-bottom: 9px;
+}
+.pdf-outside-card.approved {
+  background: #F0FDF4;
+  border-color: #86EFAC;
+  border-right-color: #059669;
+}
+.pdf-name-input {
+  width: 100%;
+  padding: 7px 9px;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0F172A;
+  border-radius: 9px;
+  border: 1.5px solid #CBD5E1;
+  background: #fff;
+  direction: ltr;
+  text-align: left;
+}
+.pdf-outside-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+.pdf-outside-controls select {
+  width: 100%;
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 9px;
+  border: 1.5px solid #CBD5E1;
+  background: #fff;
+  color: #0F172A;
+}
+.pdf-source-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #E0F2FE;
+  color: #0369A1;
+  margin-right: 4px;
+}
+
+/* ===== V2.2 ALREADY AVAILABLE SAME DATE CARDS ===== */
+.pdf-section-title.sec-avail {
+  color: #0369A1;
+  background: #E0F2FE;
+}
+.pdf-avail-card {
+  background: #F0F9FF;
+  border: 1.5px solid #BAE6FD;
+  border-right: 4px solid #0284C7;
+  border-radius: 13px;
+  padding: 10px 11px;
+  margin-bottom: 8px;
+}
